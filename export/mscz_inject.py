@@ -29,6 +29,7 @@ from pathlib import Path
 from export.labeling import (
     PartEvent,
     label_for,
+    merge_same_onset_labels,
     pitch_from_tpc,
     select_labels,
     spell_midi,
@@ -336,26 +337,25 @@ def _inject_labels(
     parts = _collect_events(content_staves, key_sharps)
     selected = select_labels(parts, profile, key_sharps=key_sharps)
 
-    count = 0
-    for ev in selected:
-        label = label_for(ev.pitches, chord_info, ev.measure, ev.beat, octaves)
-        if not label:
-            continue
+    def label_for_event(ev):
+        return label_for(ev.pitches, chord_info, ev.measure, ev.beat, octaves)
 
+    count = 0
+    for target, label in merge_same_onset_labels(parts, selected, label_for_event):
         lyrics = ET.Element("Lyrics")
-        verse = _free_verse_number(ev.target)
+        verse = _free_verse_number(target)
         if verse > 0:
             no_el = ET.SubElement(lyrics, "no")
             no_el.text = str(verse)
         text_el = ET.SubElement(lyrics, "text")
         text_el.text = label
 
-        children = list(ev.target)
+        children = list(target)
         note_idx = next(
             (i for i, c in enumerate(children) if c.tag == "Note"),
             len(children),
         )
-        ev.target.insert(note_idx, lyrics)
+        target.insert(note_idx, lyrics)
         count += 1
 
     return count
