@@ -7,6 +7,17 @@ from music21.stream import Score
 log = logging.getLogger(__name__)
 
 
+def _bpm(mark) -> float | None:
+    """The mark's tempo in quarter notes per minute, or None for text-only marks.
+
+    Mirrors ``export.annotate._bpm``: ``getQuarterBPM`` reads the sounding number
+    when there is no written one (MuseScore exports hidden playback tempos that
+    way, so ``.number`` alone is None for most marks in such scores) and converts
+    non-quarter referents (e.g. dotted-quarter = 60 -> 90 quarter BPM).
+    """
+    return mark.getQuarterBPM()
+
+
 def analyze_rhythm(score: Score) -> dict:
     """Extract time signatures, tempo markings, and rhythmic features."""
     log.info("Running rhythm analysis...")
@@ -26,7 +37,7 @@ def analyze_rhythm(score: Score) -> dict:
     tempos = []
     for mm in score.recurse().getElementsByClass("MetronomeMark"):
         tempos.append({
-            "bpm": mm.number if mm.number else None,
+            "bpm": _bpm(mm),
             "text": mm.text if mm.text else None,
             "measure": mm.measureNumber if hasattr(mm, "measureNumber") else None,
         })
@@ -34,8 +45,8 @@ def analyze_rhythm(score: Score) -> dict:
     # If no explicit tempo, try to infer
     if not tempos:
         for mm in score.metronomeMarkBoundaries():
-            if mm[2] and mm[2].number:
-                tempos.append({"bpm": mm[2].number, "text": None, "measure": None})
+            if mm[2] and _bpm(mm[2]):
+                tempos.append({"bpm": _bpm(mm[2]), "text": None, "measure": None})
                 break
 
     # Estimate duration (M13). For tempo-varying pieces a single constant BPM
@@ -131,7 +142,7 @@ def _estimate_duration_seconds(score: Score, tempos: list[dict]) -> float | None
         seconds = 0.0
         covered = False
         for start, end, mm in boundaries:
-            bpm = mm.number if mm is not None and mm.number else None
+            bpm = _bpm(mm) if mm is not None else None
             if not bpm or bpm <= 0:
                 continue
             segment_ql = max(0.0, float(end) - float(start))
