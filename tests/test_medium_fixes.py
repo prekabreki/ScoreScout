@@ -5,7 +5,7 @@ regress. No network: ANTHROPIC_API_KEY is empty in CI and no LLM path runs.
 """
 
 import pytest
-from music21 import stream, note, meter, tempo, pitch
+from music21 import stream, note, meter, tempo, pitch, duration
 
 from analyzer.difficulty import analyze_difficulty, DEFAULT_BPM
 from analyzer.rhythm_analysis import analyze_rhythm, _estimate_duration_seconds
@@ -118,3 +118,75 @@ def test_m11_no_duplicate_chord_progression_sample(grand_staff_score):
     chords = analyze_chords(grand_staff_score, key, use_llm=False)
     assert "chord_progression_full" in chords
     assert "chord_progression_sample" not in chords
+
+
+# --- Issue #21: every tempo is read through getQuarterBPM ------------------
+
+def test_sounding_only_tempo_mark_yields_its_bpm():
+    """MuseScore hidden playback tempos have only a sounding number; reading
+    ``.number`` left them None. They must surface as real BPMs."""
+    p = stream.Part()
+    p.append(meter.TimeSignature("4/4"))
+    mark = tempo.MetronomeMark()
+    mark.numberSounding = 165
+    p.append(mark)
+    for _ in range(4):
+        p.append(note.Note("C4", quarterLength=1.0))
+    s = stream.Score()
+    s.insert(0, p)
+
+    rhythm = analyze_rhythm(s)
+    assert [t["bpm"] for t in rhythm["tempos"]] == [165.0]
+    assert rhythm["primary_bpm"] == 165.0
+
+
+def test_dotted_quarter_referent_converts_to_quarter_bpm():
+    """A dotted-quarter = 60 mark sounds at 90 quarter BPM."""
+    p = stream.Part()
+    p.append(meter.TimeSignature("6/8"))
+    p.append(tempo.MetronomeMark(number=60, referent=duration.Duration(1.5)))
+    for _ in range(4):
+        p.append(note.Note("C4", quarterLength=1.5))
+    s = stream.Score()
+    s.insert(0, p)
+
+    assert [t["bpm"] for t in analyze_rhythm(s)["tempos"]] == [90.0]
+
+
+def test_text_only_tempo_mark_stays_listed_with_none_bpm():
+    """Text-only marks (no written or sounding number) stay in the tempo list
+    with ``bpm: None`` rather than being dropped."""
+    p = stream.Part()
+    p.append(meter.TimeSignature("4/4"))
+    p.append(tempo.MetronomeMark(text="dolce"))
+    for _ in range(4):
+        p.append(note.Note("C4", quarterLength=1.0))
+    s = stream.Score()
+    s.insert(0, p)
+
+    tempos = analyze_rhythm(s)["tempos"]
+    assert tempos[0]["bpm"] is None
+    assert tempos[0]["text"] == "dolce"
+
+
+def test_duration_integrates_sounding_only_marks():
+    """Duration integrates hidden (sounding-only) tempo marks segment by
+    segment instead of ignoring them and falling back to a constant tempo."""
+    p = stream.Part()
+    p.append(meter.TimeSignature("4/4"))
+    fast = tempo.MetronomeMark()
+    fast.numberSounding = 120
+    p.append(fast)
+    for _ in range(4):
+        p.append(note.Note("C4", quarterLength=1.0))  # 4 ql @ 120 = 2.0s
+    slow = tempo.MetronomeMark()
+    slow.numberSounding = 60
+    p.append(slow)
+    for _ in range(4):
+        p.append(note.Note("C4", quarterLength=1.0))  # 4 ql @ 60 = 4.0s
+    s = stream.Score()
+    s.insert(0, p)
+
+    integrated = _estimate_duration_seconds(s, [])
+    assert integrated is not None
+    assert integrated == pytest.approx(6.0, abs=0.2)
