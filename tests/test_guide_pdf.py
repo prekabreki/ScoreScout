@@ -7,7 +7,7 @@ buffer every input fully before writing the merged result.
 from fpdf import FPDF
 from pypdf import PdfReader
 
-from export.guide_pdf import merge_pdfs
+from export.guide_pdf import merge_pdfs, render_guide_pdf, _sanitize
 
 
 def _make_pdf(path: str, text: str) -> str:
@@ -46,3 +46,28 @@ def test_merge_pdfs_distinct_output(tmp_path):
     out = str(tmp_path / "merged.pdf")
     merge_pdfs([a, b], out)
     assert len(PdfReader(out).pages) == 2
+
+
+def test_sanitize_keeps_musical_accidentals():
+    # DejaVu Sans covers ♯ ♭ ♮; they must survive sanitisation.
+    assert _sanitize("Play F♯ then B♭, C♮") == "Play F♯ then B♭, C♮"
+
+
+def test_guide_pdf_keeps_musical_accidentals(tmp_path):
+    out = str(tmp_path / "guide.pdf")
+    render_guide_pdf("Play F♯ then B♭ and C♮.", out)
+    text = PdfReader(out).pages[0].extract_text()
+    assert "F♯" in text
+    assert "B♭" in text
+    assert "C♮" in text
+
+
+def test_guide_pdf_replaces_unrenderable_chars(tmp_path):
+    # CJK is outside DejaVu's coverage: rendering must not crash and each
+    # unrenderable char becomes "?" instead of silently disappearing.
+    out = str(tmp_path / "guide_cjk.pdf")
+    render_guide_pdf("一緒なら melody", out)
+    text = PdfReader(out).pages[0].extract_text()
+    assert "????" in text
+    assert "一" not in text
+    assert "melody" in text

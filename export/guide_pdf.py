@@ -15,11 +15,44 @@ M1-M13 bug-fix bundle; left as-is here to avoid destabilizing PDF output.
 import logging
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 from fpdf import FPDF
 
 log = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Embedded Unicode font (DejaVu Sans)
+# ---------------------------------------------------------------------------
+#
+# fpdf2's core Helvetica is Latin-1 only, which drops musical accidentals
+# (♯ ♭ ♮) and non-Latin titles. We vendor DejaVu Sans under export/fonts/ and
+# embed it; it covers Latin, ♯/♭/♮ and much more. Characters it cannot render
+# (e.g. CJK) are replaced with "?" by _sanitize rather than silently dropped.
+
+_FONT_DIR = Path(__file__).resolve().parent / "fonts"
+_FONT_FAMILY = "DejaVu"
+_FONT_REGULAR = _FONT_DIR / "DejaVuSans.ttf"
+_FONT_BOLD = _FONT_DIR / "DejaVuSans-Bold.ttf"
+_FONT_ITALIC = _FONT_DIR / "DejaVuSans-Oblique.ttf"
+
+# Replacement used for codepoints the embedded font has no glyph for.
+UNRENDERABLE_REPLACEMENT = "?"
+
+
+@lru_cache(maxsize=1)
+def _supported_codepoints() -> frozenset[int]:
+    """Codepoints the embedded regular DejaVu font can render (from its cmap)."""
+    from fontTools.ttLib import TTFont as _TTFont
+
+    font = _TTFont(str(_FONT_REGULAR))
+    try:
+        cmap = font.getBestCmap() or {}
+    finally:
+        font.close()
+    return frozenset(cmap)
 
 
 # ---------------------------------------------------------------------------
@@ -29,12 +62,15 @@ log = logging.getLogger(__name__)
 class _StyledPDF(FPDF):
     def __init__(self, header_text: str = ""):
         super().__init__()
+        self.add_font(_FONT_FAMILY, "", str(_FONT_REGULAR))
+        self.add_font(_FONT_FAMILY, "B", str(_FONT_BOLD))
+        self.add_font(_FONT_FAMILY, "I", str(_FONT_ITALIC))
         self._header_text = _sanitize(header_text) if header_text else ""
         self.set_auto_page_break(auto=True, margin=12)
 
     def header(self):
         if self._header_text:
-            self.set_font("Helvetica", "I", 7)
+            self.set_font(_FONT_FAMILY, "I", 7)
             self.set_text_color(160, 160, 160)
             self.cell(0, 5, self._header_text, align="R")
             self.ln(6)
@@ -71,7 +107,7 @@ def render_guide_pdf(explanation: str, output_path: str, title: str = "Beginner'
     pdf.set_fill_color(55, 65, 81)
     pdf.rect(0, 10, 210, 12, style="F")
     pdf.set_xy(10, 11)
-    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_font(_FONT_FAMILY, "B", 11)
     pdf.set_text_color(255, 255, 255)
     pdf.cell(0, 10, title)
     pdf.set_y(26)
@@ -125,7 +161,7 @@ def render_guide_pdf(explanation: str, output_path: str, title: str = "Beginner'
                 _advance_col()
 
             pdf.set_x(_cur_x())
-            pdf.set_font("Helvetica", "B", HEADING_SIZE)
+            pdf.set_font(_FONT_FAMILY, "B", HEADING_SIZE)
             pdf.set_text_color(55, 65, 81)
             pdf.cell(col_w, 5, text, new_x="LMARGIN", new_y="NEXT")
             pdf.set_y(pdf.get_y() + HEADING_GAP_AFTER)
@@ -133,7 +169,7 @@ def render_guide_pdf(explanation: str, output_path: str, title: str = "Beginner'
         else:  # body
             cx = _cur_x()
             cy = pdf.get_y()
-            pdf.set_font("Helvetica", "", BODY_SIZE)
+            pdf.set_font(_FONT_FAMILY, "", BODY_SIZE)
             pdf.set_text_color(70, 70, 70)
 
             # Fully manual word placement — no pdf.write() to avoid
@@ -141,9 +177,9 @@ def render_guide_pdf(explanation: str, output_path: str, title: str = "Beginner'
             words = _split_rich_words(text)
             for word, bold in words:
                 if bold:
-                    pdf.set_font("Helvetica", "B", BODY_SIZE)
+                    pdf.set_font(_FONT_FAMILY, "B", BODY_SIZE)
                 else:
-                    pdf.set_font("Helvetica", "", BODY_SIZE)
+                    pdf.set_font(_FONT_FAMILY, "", BODY_SIZE)
 
                 w = pdf.get_string_width(word + " ")
 
@@ -160,7 +196,7 @@ def render_guide_pdf(explanation: str, output_path: str, title: str = "Beginner'
                 pdf.text(cx, cy, word + " ")
                 cx += w
 
-            pdf.set_font("Helvetica", "", BODY_SIZE)
+            pdf.set_font(_FONT_FAMILY, "", BODY_SIZE)
             # Move cursor below the last line of this paragraph
             pdf.set_xy(_cur_x(), cy + LINE_H + PARA_GAP)
             if pdf.get_y() > col_bottom:
@@ -231,7 +267,7 @@ def render_chord_guide_pdf(chord_info: dict, output_path: str,
     pdf.set_fill_color(55, 65, 81)
     pdf.rect(0, 10, 210, 12, style="F")
     pdf.set_xy(10, 11)
-    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_font(_FONT_FAMILY, "B", 11)
     pdf.set_text_color(255, 255, 255)
     title_line = title
     if key_info:
@@ -247,7 +283,7 @@ def render_chord_guide_pdf(chord_info: dict, output_path: str,
 
     # Subtitle
     pdf.set_xy(10, 24)
-    pdf.set_font("Helvetica", "I", 7.5)
+    pdf.set_font(_FONT_FAMILY, "I", 7.5)
     pdf.set_text_color(130, 130, 130)
     pdf.cell(0, 5, "Most common chords in this piece, ranked by frequency.")
     pdf.ln(7)
@@ -289,12 +325,12 @@ def render_chord_guide_pdf(chord_info: dict, output_path: str,
         # Chord name (large) — fix music21 flat notation for display
         display_symbol = display_name(symbol)
         pdf.set_xy(col_x + 3, card_y + 1)
-        pdf.set_font("Helvetica", "B", 14)
+        pdf.set_font(_FONT_FAMILY, "B", 14)
         pdf.set_text_color(40, 40, 40)
         pdf.cell(30, 7, display_symbol)
 
         # Frequency badge
-        pdf.set_font("Helvetica", "", 7.5)
+        pdf.set_font(_FONT_FAMILY, "", 7.5)
         pdf.set_text_color(120, 120, 120)
         pdf.cell(0, 7, f"x{count}")
 
@@ -304,7 +340,7 @@ def render_chord_guide_pdf(chord_info: dict, output_path: str,
         concrete = [_NOTE_NAMES[(root_midi + i) % 12] for i in intervals]
 
         pdf.set_xy(col_x + 3, card_y + 8.5)
-        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_font(_FONT_FAMILY, "B", 9)
         pdf.set_text_color(55, 65, 81)
         pdf.cell(0, 5, " - ".join(concrete))
 
@@ -312,7 +348,7 @@ def render_chord_guide_pdf(chord_info: dict, output_path: str,
         desc = _CHORD_DESCRIPTIONS.get(quality, "")
         if desc:
             pdf.set_xy(col_x + 3, card_y + 14)
-            pdf.set_font("Helvetica", "I", 7.5)
+            pdf.set_font(_FONT_FAMILY, "I", 7.5)
             pdf.set_text_color(110, 110, 110)
             pdf.cell(0, 4, desc)
 
@@ -367,29 +403,23 @@ def merge_pdfs(paths: list[str], output_path: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _sanitize(text: str) -> str:
-    """Replace Unicode chars that Helvetica can't render.
+    """Replace characters the embedded DejaVu font cannot render with ``?``.
 
-    Helvetica only reliably supports ASCII + Latin-1 Supplement (U+0000-U+00FF).
-    Anything outside that range gets transliterated or dropped.
+    DejaVu Sans (embedded for regular, bold and italic) covers Latin-1,
+    musical accidentals (♯ ♭ ♮), smart quotes and dashes. Codepoints outside
+    its coverage — e.g. CJK ideographs or kana — are replaced with a literal
+    ``?`` so words stay visible instead of vanishing mid-sentence; they are
+    never silently dropped. See ``UNRENDERABLE_REPLACEMENT``.
     """
     import unicodedata
-    text = (text
-            .replace("\u2014", " - ")
-            .replace("\u2013", " - ")
-            .replace("\u2018", "'")
-            .replace("\u2019", "'")
-            .replace("\u201c", '"')
-            .replace("\u201d", '"')
-            .replace("\u2026", "...")
-            .replace("\u00b7", "-")
-            )
-    normalized = unicodedata.normalize("NFKD", text)
-    out = []
-    for ch in normalized:
-        cp = ord(ch)
-        if cp < 0x80 or 0x00A0 <= cp <= 0x00FF:
+
+    supported = _supported_codepoints()
+    out: list[str] = []
+    for ch in unicodedata.normalize("NFC", text):
+        if ch.isspace() or ord(ch) in supported:
             out.append(ch)
-        # Anything else (combining marks, other non-Latin-1 codepoints) is dropped.
+        else:
+            out.append(UNRENDERABLE_REPLACEMENT)
     return "".join(out).strip()
 
 
