@@ -140,7 +140,7 @@ def main():
         fmt = "pdf" if ext == ".pdf" else "png" if ext == ".png" else "musicxml"
 
         try:
-            export_annotated(
+            result = export_annotated(
                 score, analysis, fmt,
                 out_path=str(export_path),
                 profile_name=args.annotations,
@@ -152,6 +152,14 @@ def main():
             )
         except RuntimeError as e:
             log.error("Export failed: %s", e)
+            sys.exit(1)
+
+        if result.fmt != fmt:
+            log.warning(
+                "%s export not produced; wrote %s instead: %s",
+                fmt, result.fmt, result.path,
+            )
+            sys.exit(1)
 
     # Generate report
     if args.format == "json":
