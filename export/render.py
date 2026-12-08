@@ -11,6 +11,11 @@ from music21.stream import Score
 
 log = logging.getLogger(__name__)
 
+
+class MuseScoreNotFound(RuntimeError):
+    """MuseScore is not installed; callers may fall back to MusicXML."""
+
+
 # Common MuseScore install paths, by OS. PATH is checked first (below), so
 # these are only the fallbacks for GUI installs that don't put a binary on PATH.
 _MUSESCORE_CANDIDATES = [
@@ -61,11 +66,12 @@ def export_musicxml(score: Score, output_path: str) -> str:
 def export_pdf(score: Score, output_path: str) -> str:
     """Export annotated score to PDF via MuseScore CLI.
 
-    Raises RuntimeError if MuseScore is not found.
+    Raises :class:`MuseScoreNotFound` if MuseScore is not found and
+    ``RuntimeError`` if MuseScore is present but fails to render.
     """
     mscore = find_musescore()
     if not mscore:
-        raise RuntimeError(
+        raise MuseScoreNotFound(
             "MuseScore not found. Install MuseScore 4 and ensure it's on PATH.\n"
             "The annotated .musicxml file can be exported instead and opened in MuseScore manually."
         )
@@ -74,12 +80,32 @@ def export_pdf(score: Score, output_path: str) -> str:
 
 
 def export_png(score: Score, output_path: str) -> str:
-    """Export annotated score to PNG via MuseScore CLI."""
+    """Export annotated score to PNG via MuseScore CLI.
+
+    Raises :class:`MuseScoreNotFound` if MuseScore is not found and
+    ``RuntimeError`` if MuseScore is present but fails to render.
+    """
     mscore = find_musescore()
     if not mscore:
-        raise RuntimeError("MuseScore not found. Required for PNG export.")
+        raise MuseScoreNotFound("MuseScore not found. Required for PNG export.")
 
     return _render_via_musescore(score, output_path, mscore)
+
+
+def _musescore_failure(result) -> RuntimeError:
+    """Build an error that names the exit code and the likely cause.
+
+    MuseScore's stderr for a rejected input often carries only a harmless
+    warning (e.g. a Qt session message), so the exit code and a plain-language
+    reading of it are what actually identify the failure.
+    """
+    detail = (result.stderr or "").strip()
+    message = f"MuseScore failed with exit code {result.returncode}"
+    if result.returncode == 40:
+        message += ": the exported file could not be read"
+    if detail:
+        message += f" (stderr: {detail})"
+    return RuntimeError(message)
 
 
 def _render_via_musescore(score: Score, output_path: str, mscore_path: str) -> str:
@@ -97,8 +123,9 @@ def _render_via_musescore(score: Score, output_path: str, mscore_path: str) -> s
         )
 
         if result.returncode != 0:
-            log.error("MuseScore failed (code %d): %s", result.returncode, result.stderr)
-            raise RuntimeError(f"MuseScore rendering failed: {result.stderr}")
+            error = _musescore_failure(result)
+            log.error("%s", error)
+            raise error
 
         # PNG export of a multi-page score: MuseScore ignores the exact output
         # filename and emits per-page files "<stem>-1.png", "<stem>-2.png", ...
@@ -147,7 +174,7 @@ def export_pdf_from_mscz(
     """
     mscore = find_musescore()
     if not mscore:
-        raise RuntimeError("MuseScore not found. Required for PDF export.")
+        raise MuseScoreNotFound("MuseScore not found. Required for PDF export.")
 
     from export.mscz_inject import inject_mscz
 
@@ -164,8 +191,9 @@ def export_pdf_from_mscz(
         )
 
         if result.returncode != 0:
-            log.error("MuseScore failed (code %d): %s", result.returncode, result.stderr)
-            raise RuntimeError(f"MuseScore rendering failed: {result.stderr}")
+            error = _musescore_failure(result)
+            log.error("%s", error)
+            raise error
 
         log.info("Export complete: %s (%.1f KB)", output_path, os.path.getsize(output_path) / 1024)
         return output_path

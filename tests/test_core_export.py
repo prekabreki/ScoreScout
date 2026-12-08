@@ -6,6 +6,7 @@ export route wiring end to end. MuseScore is never required (the fallback test
 fakes its absence).
 """
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,93 @@ def test_unknown_profile_raises_value_error(tmp_path):
             profile_name="bogus",
             source_path=str(path),
         )
+
+
+def test_pdf_render_failure_with_musescore_present_propagates(tmp_path, monkeypatch):
+    import export.render as render
+
+    monkeypatch.setattr(render, "find_musescore", lambda: "/fake/mscore")
+
+    class _FailedRun:
+        returncode = 40
+        stderr = "Qt: Session management error"
+
+    monkeypatch.setattr(render.subprocess, "run", lambda *args, **kwargs: _FailedRun())
+
+    path, (analysis, score) = _analysis(tmp_path)
+    out = tmp_path / "out.pdf"
+
+    with pytest.raises(RuntimeError) as exc:
+        export_annotated(
+            score, analysis, "pdf",
+            out_path=str(out), source_path=str(path),
+        )
+
+    message = str(exc.value)
+    assert "40" in message
+    assert "could not be read" in message
+    # A present-but-failing MuseScore must not leave a misleading MusicXML file.
+    assert not out.exists()
+    assert not (tmp_path / "out.musicxml").exists()
+
+
+def test_cli_exits_nonzero_when_pdf_render_fails(tmp_path, monkeypatch):
+    import export.render as render
+    import cli
+
+    monkeypatch.setattr(render, "find_musescore", lambda: "/fake/mscore")
+
+    class _FailedRun:
+        returncode = 40
+        stderr = "Qt: Session management error"
+
+    monkeypatch.setattr(render.subprocess, "run", lambda *args, **kwargs: _FailedRun())
+
+    path, _ = _analysis(tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        "cli.py", str(path),
+        "--export", str(tmp_path / "out.pdf"),
+        "--no-llm",
+        "--log-file", str(tmp_path / "debug.log"),
+    ])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code != 0
+
+
+def test_web_export_returns_error_json_when_pdf_render_fails(tmp_path, monkeypatch):
+    import export.render as render
+    import app as appmod
+
+    monkeypatch.setattr(render, "find_musescore", lambda: "/fake/mscore")
+
+    class _FailedRun:
+        returncode = 40
+        stderr = "Qt: Session management error"
+
+    monkeypatch.setattr(render.subprocess, "run", lambda *args, **kwargs: _FailedRun())
+
+    path, (analysis, score) = _analysis(tmp_path)
+    monkeypatch.setattr(appmod, "LIBRARY_DIRS", [tmp_path])
+    monkeypatch.setattr(appmod, "_analysis_cache", {})
+    monkeypatch.setattr(appmod, "_cache_id_map", {})
+    monkeypatch.setattr("config.EXPORT_DIR", tmp_path)
+
+    cache_id = appmod._cache_put(score, analysis, filepath=str(path), persist=False)
+
+    client = appmod.app.test_client()
+    resp = client.post("/export", json={
+        "cache_id": cache_id,
+        "format": "pdf",
+        "profile": "full",
+    })
+
+    assert resp.status_code == 500
+    assert resp.is_json
+    assert "error" in resp.get_json()
+    assert not resp.headers.get("Content-Disposition", "").endswith(".musicxml")
 
 
 def test_front_ends_share_one_export_orchestrator():

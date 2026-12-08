@@ -21,6 +21,7 @@ from export.render import (
     export_pdf,
     export_png,
     export_pdf_from_mscz,
+    MuseScoreNotFound,
 )
 from export.guide_pdf import render_chord_guide_pdf, render_guide_pdf, merge_pdfs
 from llm.explain import generate_explanation
@@ -77,9 +78,9 @@ def export_annotated(
     itself no-ops without an API key). ``on_explanation`` is called with any
     freshly generated explanation so a caller can persist it.
 
-    Returns an :class:`ExportResult`. If a PDF/PNG export needs MuseScore and
-    it is unavailable, the export falls back to annotated MusicXML and the
-    result reports ``fallback=True``.
+    Returns an :class:`ExportResult`. A PDF/PNG export falls back to annotated
+    MusicXML only when MuseScore is genuinely absent; if MuseScore is present
+    but the render fails, the ``RuntimeError`` propagates.
     """
     profile = get_profile(profile_name, include_octaves=include_octaves)
     title = analysis.get("metadata", {}).get("title", "Score")
@@ -124,11 +125,12 @@ def export_annotated(
         log.info("Exported annotated score to %s", out_path)
         return ExportResult(path=out_path, fmt=effective_fmt)
 
-    except RuntimeError as e:
-        # Only PDF/PNG depend on MuseScore; a MusicXML failure is a real error.
+    except MuseScoreNotFound as e:
+        # Only PDF/PNG depend on MuseScore, and only its absence is a fallback;
+        # a render that ran and failed propagates as a real error.
         if effective_fmt not in _RENDER_FORMATS:
             raise
-        log.error("Export failed: %s", e)
+        log.warning("MuseScore unavailable (%s); falling back to MusicXML", e)
         if annotated is None:
             annotated = _annotate(score, analysis, profile)
         fallback = str(Path(out_path).with_suffix(".musicxml"))
