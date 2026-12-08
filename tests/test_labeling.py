@@ -491,3 +491,71 @@ def test_same_onset_merge_same_both_paths(tmp_path):
 
     assert mscz_labels == m21_labels
     assert [text for *_, text in mscz_labels] == ["B5/D6"]
+
+
+def test_location_fraction_jump_moves_voice_to_beat_three(tmp_path):
+    """A <location> cursor jump places a voice's notes on the right beat (#15).
+
+    Voice 1 plays D6 then C6 (half notes). Voice 2 declares
+    ``<location><fractions>1/2</fractions></location>`` before its B4 half, so
+    B4 enters on beat 3 where C6 sounds: D6 alone on beat 1, then B4/C6 merged.
+    """
+    voice_one = _chord_xml(86, "half") + _chord_xml(84, "half")  # D6, C6
+    voice_two = "<location><fractions>1/2</fractions></location>" + _chord_xml(71, "half")
+    measure_xml = "<Measure><voice>%s</voice><voice>%s</voice></Measure>" % (
+        voice_one, voice_two,
+    )
+    src = tmp_path / "location.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("location.mscx", _MSCX_MULTI % measure_xml)
+    out = tmp_path / "location_out.mscz"
+    mscz_inject.inject_mscz(
+        str(src), str(out), profile_name="full", octaves=True,
+    )
+
+    assert _mscz_labels(out, 0) == [
+        (1, 1.0, (86,), "D6"),
+        (1, 3.0, (71,), "B4/C6"),
+    ]
+
+
+def test_triplet_onset_merges_exactly(tmp_path):
+    """Same-onset notes after a triplet merge (onsets compared exactly) (#15).
+
+    Voice 1 plays two eighth triplets on C5 then a D6 half; voice 2 plays
+    C4, D4, E4. The first note of the second triplet lands exactly on beat 2,
+    where voice 2's D4 sits, so they merge into one ``D4/C5`` label instead of
+    drifting apart through accumulated floats.
+    """
+    triplet = (
+        "<Tuplet><normalNotes>2</normalNotes><actualNotes>3</actualNotes>"
+        "<baseNote>eighth</baseNote></Tuplet>"
+    )
+    voice_one = (
+        triplet
+        + "".join(_chord_xml(72, "eighth") for _ in range(3))  # C5 triplet 1
+        + "<endTuplet/>"
+        + triplet
+        + "".join(_chord_xml(72, "eighth") for _ in range(3))  # C5 triplet 2
+        + "<endTuplet/>"
+        + _chord_xml(86, "half")  # D6
+    )
+    voice_two = (
+        _chord_xml(60, "quarter") + _chord_xml(62, "quarter") + _chord_xml(64, "half")
+    )
+    measure_xml = "<Measure><voice>%s</voice><voice>%s</voice></Measure>" % (
+        voice_one, voice_two,
+    )
+    src = tmp_path / "triplet.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("triplet.mscx", _MSCX_MULTI % measure_xml)
+    out = tmp_path / "triplet_out.mscz"
+    mscz_inject.inject_mscz(
+        str(src), str(out), profile_name="full", octaves=True,
+    )
+
+    labels = _mscz_labels(out, 0)
+    # Voice 2's D4 (midi 62) is the carrier of the merged label on beat 2.
+    assert (1, 2.0, (62,), "D4/C5") in labels
+    # D4 no longer carries its own separate label.
+    assert not any(text == "D4" for *_, text in labels)

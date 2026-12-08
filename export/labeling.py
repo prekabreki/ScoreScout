@@ -229,6 +229,11 @@ class PartEvent:
     is_rest: bool = False
     target: object = None
     voice: object = None
+    # Exact onset within the measure, in quarter-note units. The .mscz path
+    # sets a ``fractions.Fraction`` so same-onset voices merge exactly (a float
+    # ``beat`` accumulates rounding error through triplets). ``None`` (music21
+    # path) falls back to ``beat``.
+    onset: object = None
 
 
 def _is_accidental_outside_key(pitch_obj, key_sharps: int) -> bool:
@@ -371,7 +376,8 @@ def merge_same_onset_labels(parts, selected, label_for_event):
         if ev.quarter_length == 0:
             key = ("grace", id(ev))
         else:
-            key = (staff_of.get(id(ev)), ev.measure, ev.beat)
+            onset = ev.onset if ev.onset is not None else ev.beat
+            key = (staff_of.get(id(ev)), ev.measure, onset)
         if key not in groups:
             groups[key] = []
             order.append(key)

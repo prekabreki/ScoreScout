@@ -24,6 +24,7 @@ import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from fractions import Fraction
 from pathlib import Path
 
 from export.labeling import (
@@ -109,6 +110,83 @@ def _dur_quarters(chord_el: ET.Element, tuplet_ratio: float = 1.0) -> float:
     return total * tuplet_ratio
 
 
+def _tuplet_ratio_frac(tuplet_el: ET.Element) -> Fraction:
+    """Exact :class:`Fraction` twin of :func:`_tuplet_ratio`.
+
+    A float ratio cannot represent 2/3, so the running onset cursor in
+    ``_collect_events`` would drift after a triplet and fail to match a
+    same-onset note in another voice. This keeps the ratio exact.
+    """
+    actual_el = tuplet_el.find("actualNotes")
+    normal_el = tuplet_el.find("normalNotes")
+    if actual_el is None or normal_el is None:
+        return Fraction(1)
+    try:
+        actual = int(actual_el.text)
+        normal = int(normal_el.text)
+    except (TypeError, ValueError):
+        return Fraction(1)
+    if actual <= 0 or normal <= 0:
+        return Fraction(1)
+    return Fraction(normal, actual)
+
+
+def _dur_quarters_frac(chord_el: ET.Element, tuplet_ratio: Fraction = Fraction(1)) -> Fraction:
+    """Exact :class:`Fraction` twin of :func:`_dur_quarters` for onset tracking.
+
+    Duration types and dots are dyadic so they are exact, and the tuplet ratio
+    is a rational number, so an onset accumulated from these never drifts.
+    """
+    if _is_grace_chord(chord_el):
+        return Fraction(0)
+    dur_type = chord_el.find("durationType")
+    if dur_type is None:
+        return Fraction(1) * tuplet_ratio
+    base = Fraction(_DUR_MAP.get(dur_type.text, 1.0))
+    dots_el = chord_el.find("dots")
+    dots = int(dots_el.text) if dots_el is not None else 0
+    total = base
+    add = base
+    for _ in range(dots):
+        add /= 2
+        total += add
+    return total * tuplet_ratio
+
+
+def _location_quarters(location_el: ET.Element, division: int) -> Fraction:
+    """Quarter-note cursor offset set by a MuseScore ``<location>`` element.
+
+    MuseScore writes the position two ways that agree: ``<fractions>a/b</fractions>``
+    as a fraction of a whole note (4 quarter notes), and ``<time>t</time>`` in
+    ticks (``division`` ticks per quarter note). ``<fractions>`` is preferred
+    because it needs no division; ``<time>`` is the fallback.
+    """
+    frac_el = location_el.find("fractions")
+    if frac_el is not None and frac_el.text:
+        try:
+            return Fraction(frac_el.text.strip()) * 4
+        except (ValueError, ZeroDivisionError):
+            pass
+    time_el = location_el.find("time")
+    if time_el is not None and time_el.text and division:
+        try:
+            return Fraction(int(time_el.text.strip()), int(division))
+        except (ValueError, ZeroDivisionError):
+            pass
+    return Fraction(0)
+
+
+def _score_division(score_el: ET.Element) -> int:
+    """Ticks per quarter note from the score's ``<Division>`` (default 480)."""
+    div_el = score_el.find("Division")
+    if div_el is not None and div_el.text:
+        try:
+            return int(div_el.text)
+        except ValueError:
+            pass
+    return 480
+
+
 def inject_mscz(
     mscz_path: str,
     output_path: str,
@@ -175,9 +253,10 @@ def inject_mscz(
             raise RuntimeError("No content <Staff> elements in Score")
 
         key_sharps = key_info.get("sharps_flats_count", 0) if key_info else 0
+        division = _score_division(score_el)
         profile = get_profile(profile_name)
         total_injected = _inject_labels(
-            content_staves, profile, key_sharps, chord_info, octaves,
+            content_staves, profile, key_sharps, chord_info, octaves, division,
         )
 
         log.info("Injected %d lyric labels into %s", total_injected, Path(mscz_path).name)
@@ -233,13 +312,15 @@ def _chord_pitches(chord_el: ET.Element, key_sharps: int) -> list:
 def _collect_events(
     content_staves: list[ET.Element],
     key_sharps: int,
+    division: int = 480,
 ) -> list[list[PartEvent]]:
     """Flatten each staff's XML into the shared :class:`PartEvent` stream.
 
     This is the only piece of the .mscz path that knows the XML shape: it walks
-    measures/voices in document order, advances a beat counter through tuplets
-    and grace notes, and converts each ``<pitch>`` MIDI int to a key-spelled
-    music21 ``Pitch``. Selection and label text are then the shared core.
+    measures/voices in document order, advances a beat cursor through tuplets,
+    ``<location>`` cursor jumps and grace notes, and converts each ``<pitch>``
+    MIDI int to a key-spelled music21 ``Pitch``. Selection and label text are
+    then the shared core.
     """
     parts: list[list[PartEvent]] = []
 
@@ -265,41 +346,52 @@ def _collect_events(
                 voices = [measure]
 
             for voice_index, voice in enumerate(voices):
-                beat = 1.0  # beat position (1-indexed like music21)
+                # Exact quarter-note cursor within the measure (0-indexed). The
+                # float ``beat`` on each event is derived from this so same-onset
+                # notes merge exactly rather than through accumulated floats.
+                onset = Fraction(0)
                 # Nested tuplets are written as <Tuplet> ... <Tuplet> ... and
                 # closed innermost-first with <endTuplet/>; the stack multiplies
                 # their ratios together.
-                tuplet_stack: list[float] = []
+                tuplet_stack: list[Fraction] = []
 
                 for elem in voice:
                     if elem.tag == "Tuplet":
-                        tuplet_stack.append(_tuplet_ratio(elem))
+                        tuplet_stack.append(_tuplet_ratio_frac(elem))
                         continue
                     if elem.tag == "endTuplet":
                         if tuplet_stack:
                             tuplet_stack.pop()
                         continue
+                    if elem.tag == "location":
+                        # A <location> jumps the cursor to an absolute measure
+                        # position, so a voice can enter mid-measure (e.g. on
+                        # beat 3 with <fractions>1/2</fractions>).
+                        onset = _location_quarters(elem, division)
+                        continue
 
-                    ratio = 1.0
+                    ratio = Fraction(1)
                     for tuplet in tuplet_stack:
                         ratio *= tuplet
 
                     if elem.tag == "Chord":
                         pitches = _chord_pitches(elem, key_sharps)
-                        dur = _dur_quarters(elem, ratio)
+                        dur = _dur_quarters_frac(elem, ratio)
                         events.append(PartEvent(
-                            pitches, measure_num, beat, dur, target=elem,
-                            voice=voice_index,
+                            pitches, measure_num, float(onset) + 1.0,
+                            float(dur), target=elem, voice=voice_index,
+                            onset=onset,
                         ))
-                        beat += dur
+                        onset += dur
 
                     elif elem.tag == "Rest":
-                        dur = _dur_quarters(elem, ratio)
+                        dur = _dur_quarters_frac(elem, ratio)
                         events.append(PartEvent(
-                            [], measure_num, beat, dur, is_rest=True,
-                            voice=voice_index,
+                            [], measure_num, float(onset) + 1.0,
+                            float(dur), is_rest=True, voice=voice_index,
+                            onset=onset,
                         ))
-                        beat += dur
+                        onset += dur
 
         parts.append(events)
 
@@ -332,9 +424,10 @@ def _inject_labels(
     key_sharps: int,
     chord_info: dict | None,
     octaves: bool,
+    division: int = 480,
 ) -> int:
     """Label the selected notes/chords through the shared core, writing lyrics."""
-    parts = _collect_events(content_staves, key_sharps)
+    parts = _collect_events(content_staves, key_sharps, division)
     selected = select_labels(parts, profile, key_sharps=key_sharps)
 
     def label_for_event(ev):
