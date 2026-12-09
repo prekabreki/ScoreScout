@@ -9,6 +9,8 @@ from pathlib import Path
 
 from music21.stream import Score
 
+import config
+
 log = logging.getLogger(__name__)
 
 
@@ -53,6 +55,18 @@ def find_musescore() -> str | None:
 
     log.debug("MuseScore not found")
     return None
+
+
+def musescore_tempdir() -> Path:
+    """Create a temp dir under the user's home that Flatpak MuseScore can see.
+
+    The Flatpak sandbox grants ``filesystems=home`` by default but not ``/tmp``,
+    so round-trip intermediates must live under home. Callers are responsible
+    for removing the returned directory (``shutil.rmtree``) on every path.
+    """
+    base = config.EXPORT_DIR.parent / ".scorescout-tmp"
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=base, prefix="scorescout-"))
 
 
 def export_musicxml(score: Score, output_path: str) -> str:
@@ -110,8 +124,8 @@ def _musescore_failure(result) -> RuntimeError:
 
 def _render_via_musescore(score: Score, output_path: str, mscore_path: str) -> str:
     """Write score to temp MusicXML, render via MuseScore CLI."""
-    with tempfile.NamedTemporaryFile(suffix=".musicxml", delete=False) as tmp:
-        tmp_path = tmp.name
+    tmp_dir = musescore_tempdir()
+    tmp_path = str(tmp_dir / "score.musicxml")
 
     try:
         score.write("musicxml", fp=tmp_path)
@@ -135,10 +149,7 @@ def _render_via_musescore(score: Score, output_path: str, mscore_path: str) -> s
         return produced
 
     finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _resolve_musescore_output(output_path: str) -> str:
@@ -179,8 +190,8 @@ def export_pdf_from_mscz(
 
     from export.mscz_inject import inject_mscz
 
-    with tempfile.NamedTemporaryFile(suffix=".mscz", delete=False) as tmp:
-        tmp_mscz = tmp.name
+    tmp_dir = musescore_tempdir()
+    tmp_mscz = str(tmp_dir / "annotated.mscz")
 
     try:
         inject_mscz(mscz_path, tmp_mscz, profile_name, octaves, chord_info, key_info,
@@ -201,10 +212,7 @@ def export_pdf_from_mscz(
         return output_path
 
     finally:
-        try:
-            os.unlink(tmp_mscz)
-        except OSError:
-            pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def get_available_formats() -> list[str]:
