@@ -31,7 +31,6 @@ def isolate_app(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app, "LIBRARY_DIRS", [tmp_path])
     monkeypatch.setattr(app, "_analysis_cache", {})
-    monkeypatch.setattr(app, "_cache_id_map", {})
     # ``app`` imports these from ``config`` inside functions, so patch config.
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(config, "EXPORT_DIR", tmp_path / "export")
