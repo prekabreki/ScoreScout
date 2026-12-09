@@ -1,9 +1,8 @@
 """File ingestion — accepts .musicxml, .mscz, .mscx and returns a music21 Stream."""
 
 import logging
-import os
+import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 from music21 import converter
@@ -16,31 +15,27 @@ SUPPORTED_EXTENSIONS = {".musicxml", ".mxl", ".xml", ".mscz", ".mscx"}
 
 def _convert_mscz_to_musicxml(mscz_path: str) -> str:
     """Convert .mscz to .musicxml via MuseScore CLI. Returns temp file path."""
-    from export.render import find_musescore
+    from export.render import find_musescore, musescore_tempdir
     mscore = find_musescore()
     if not mscore:
         raise RuntimeError(
             "MuseScore not found. Required to parse .mscz files. "
             "Install MuseScore 4 and ensure it's on PATH."
         )
-    tmp = tempfile.NamedTemporaryFile(suffix=".musicxml", delete=False)
-    tmp.close()
+    tmp_dir = musescore_tempdir()
+    tmp_path = tmp_dir / "converted.musicxml"
     try:
         log.info("Converting .mscz to MusicXML via MuseScore CLI...")
         result = subprocess.run(
-            [mscore, "-o", tmp.name, mscz_path],
+            [mscore, "-o", str(tmp_path), mscz_path],
             capture_output=True, text=True, timeout=120,
         )
         if result.returncode != 0:
-            os.unlink(tmp.name)
             raise RuntimeError(f"MuseScore conversion failed: {result.stderr}")
-        log.info("Converted .mscz to MusicXML: %s", tmp.name)
-        return tmp.name
+        log.info("Converted .mscz to MusicXML: %s", tmp_path)
+        return str(tmp_path)
     except Exception:
-        try:
-            os.unlink(tmp.name)
-        except OSError:
-            pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
 
 
@@ -72,10 +67,7 @@ def parse_score(filepath: str) -> Score:
         score = converter.parse(parse_path)
     finally:
         if tmp_musicxml:
-            try:
-                os.unlink(tmp_musicxml)
-            except OSError:
-                pass
+            shutil.rmtree(Path(tmp_musicxml).parent, ignore_errors=True)
     log.debug("converter.parse() returned type: %s", type(score).__name__)
 
     if not isinstance(score, Score):

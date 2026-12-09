@@ -104,10 +104,10 @@ every other format is routed through music21.
 
 ## Troubleshooting
 
-**Flatpak MuseScore produces empty output (Linux).** With MuseScore installed as a Flatpak, `.mscz`
-parsing and PDF/PNG export can silently write empty files (parsing then fails with
-`no element found: line 1, column 0`). The sandbox grants only `filesystems=home` by default, but the
-tool writes intermediates to `/tmp`. Grant it once:
+**Flatpak MuseScore produces empty output (old versions).** ScoreScout now writes its MuseScore
+round-trip temp files under your home directory (in `.scorescout-tmp` beside the export dir), which the
+Flatpak sandbox grants by default, so no override is needed. Only if you run an older ScoreScout
+release that uses `/tmp` do you need to grant access once:
 
 ```bash
 flatpak override --user --filesystem=/tmp org.musescore.MuseScore
