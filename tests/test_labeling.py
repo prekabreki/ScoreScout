@@ -147,6 +147,32 @@ def test_none_profile_labels_nothing():
     assert labeling.select_labels(parts, "none") == []
 
 
+def test_guided_reentry_rest_is_tracked_per_voice():
+    """A rest in one voice must not label a re-entry in another voice (#15)."""
+    events = [
+        labeling.PartEvent([pitch.Pitch("C4")], measure=1, beat=1.0,
+                           quarter_length=1.0, target="v1-beat1", voice="1"),
+        labeling.PartEvent([], measure=1, beat=1.0, quarter_length=2.0,
+                           is_rest=True, voice="2"),
+        labeling.PartEvent([pitch.Pitch("D4")], measure=1, beat=2.0,
+                           quarter_length=1.0, target="v1-beat2", voice="1"),
+        labeling.PartEvent([pitch.Pitch("C3")], measure=1, beat=3.0,
+                           quarter_length=1.0, target="v2-beat3", voice="2"),
+    ]
+    # Filler brings the total to 10, so the 20% cap keeps two labels.
+    events += [
+        labeling.PartEvent([pitch.Pitch("E4")], measure=1, beat=float(i + 4),
+                           quarter_length=1.0, target="filler%d" % i, voice="1")
+        for i in range(7)
+    ]
+
+    selected = labeling.select_labels([events], "guided", key_sharps=0)
+
+    # The voice-2 rest is not a re-entry for voice 1, so "v1-beat2" is not
+    # labelled. Voice 2's own re-entry after its rest is.
+    assert [ev.target for ev in selected] == ["v1-beat1", "v2-beat3"]
+
+
 # ---------------------------------------------------------------------------
 # Cross-path parity
 # ---------------------------------------------------------------------------
@@ -372,3 +398,164 @@ def test_chromatic_sharp_spells_same_both_paths(tmp_path):
     assert mscz_labels == m21_labels
     # First note plus the first chromatic sharp: E#, never F.
     assert [text for *_, text in mscz_labels] == ["D", "E#"]
+
+
+# ---------------------------------------------------------------------------
+# Same-onset voices on one staff merge into one label (#15)
+# ---------------------------------------------------------------------------
+
+def _two_voice_measure(voice_one, voice_two, measure_number=1):
+    """One staff, one measure, two voices starting together."""
+    score = stream.Score()
+    part = stream.Part()
+    part.append(meter.TimeSignature("4/4"))
+
+    measure = stream.Measure(number=measure_number)
+    upper = stream.Voice(id="1")
+    lower = stream.Voice(id="2")
+    upper.append(note.Note(voice_one, quarterLength=4))
+    lower.append(note.Note(voice_two, quarterLength=4))
+    measure.insert(0, upper)
+    measure.insert(0, lower)
+    part.append(measure)
+
+    score.insert(0, part)
+    return score
+
+
+def test_same_onset_voices_merge_into_one_label():
+    """A D6 and a B5 on one beat read as one 'B5/D6' label on one note."""
+    annotated = annotate.annotate_score(
+        _two_voice_measure("D6", "B5"),
+        get_profile("full", include_octaves=True),
+    )
+    notes = {n.nameWithOctave: n for n in annotated.recurse().notes}
+
+    assert notes["B5"].lyrics[0].text == "B5/D6"
+    assert not notes["D6"].lyrics
+
+
+def test_same_onset_duplicate_labels_collapse():
+    """Two voices singing the same note produce one label, not 'E5/E5'."""
+    annotated = annotate.annotate_score(
+        _two_voice_measure("E5", "E5"),
+        get_profile("full", include_octaves=True),
+    )
+    labelled = [n for n in annotated.recurse().notes if n.lyrics]
+
+    assert len(labelled) == 1
+    assert labelled[0].lyrics[0].text == "E5"
+
+
+def test_different_staves_never_merge():
+    """A C5 on one staff and an E4 on another keep their own labels."""
+    score = stream.Score()
+    for name in ("C5", "E4"):
+        part = stream.Part()
+        part.append(meter.TimeSignature("4/4"))
+        measure = stream.Measure(number=1)
+        measure.append(note.Note(name, quarterLength=4))
+        part.append(measure)
+        score.insert(0, part)
+
+    annotated = annotate.annotate_score(
+        score, get_profile("full", include_octaves=True),
+    )
+    notes = {n.nameWithOctave: n for n in annotated.recurse().notes}
+
+    assert notes["C5"].lyrics[0].text == "C5"
+    assert notes["E4"].lyrics[0].text == "E4"
+
+
+def test_same_onset_merge_same_both_paths(tmp_path):
+    """The .mscz path merges same-onset voices exactly like the music21 path."""
+    measure_xml = "<Measure><voice>%s</voice><voice>%s</voice></Measure>" % (
+        _chord_xml(86, "whole"),   # D6
+        _chord_xml(83, "whole"),   # B5
+    )
+    src = tmp_path / "two_voice.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("two_voice.mscx", _MSCX_MULTI % measure_xml)
+    out = tmp_path / "two_voice_out.mscz"
+    mscz_inject.inject_mscz(
+        str(src), str(out), profile_name="full", octaves=True,
+    )
+
+    mscz_labels = _mscz_labels(out, 0)
+
+    annotated = annotate.annotate_score(
+        _two_voice_measure("D6", "B5"),
+        get_profile("full", include_octaves=True),
+    )
+    m21_labels = _music21_labels(annotated)
+
+    assert mscz_labels == m21_labels
+    assert [text for *_, text in mscz_labels] == ["B5/D6"]
+
+
+def test_location_fraction_jump_moves_voice_to_beat_three(tmp_path):
+    """A <location> cursor jump places a voice's notes on the right beat (#15).
+
+    Voice 1 plays D6 then C6 (half notes). Voice 2 declares
+    ``<location><fractions>1/2</fractions></location>`` before its B4 half, so
+    B4 enters on beat 3 where C6 sounds: D6 alone on beat 1, then B4/C6 merged.
+    """
+    voice_one = _chord_xml(86, "half") + _chord_xml(84, "half")  # D6, C6
+    voice_two = "<location><fractions>1/2</fractions></location>" + _chord_xml(71, "half")
+    measure_xml = "<Measure><voice>%s</voice><voice>%s</voice></Measure>" % (
+        voice_one, voice_two,
+    )
+    src = tmp_path / "location.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("location.mscx", _MSCX_MULTI % measure_xml)
+    out = tmp_path / "location_out.mscz"
+    mscz_inject.inject_mscz(
+        str(src), str(out), profile_name="full", octaves=True,
+    )
+
+    assert _mscz_labels(out, 0) == [
+        (1, 1.0, (86,), "D6"),
+        (1, 3.0, (71,), "B4/C6"),
+    ]
+
+
+def test_triplet_onset_merges_exactly(tmp_path):
+    """Same-onset notes after a triplet merge (onsets compared exactly) (#15).
+
+    Voice 1 plays two eighth triplets on C5 then a D6 half; voice 2 plays
+    C4, D4, E4. The first note of the second triplet lands exactly on beat 2,
+    where voice 2's D4 sits, so they merge into one ``D4/C5`` label instead of
+    drifting apart through accumulated floats.
+    """
+    triplet = (
+        "<Tuplet><normalNotes>2</normalNotes><actualNotes>3</actualNotes>"
+        "<baseNote>eighth</baseNote></Tuplet>"
+    )
+    voice_one = (
+        triplet
+        + "".join(_chord_xml(72, "eighth") for _ in range(3))  # C5 triplet 1
+        + "<endTuplet/>"
+        + triplet
+        + "".join(_chord_xml(72, "eighth") for _ in range(3))  # C5 triplet 2
+        + "<endTuplet/>"
+        + _chord_xml(86, "half")  # D6
+    )
+    voice_two = (
+        _chord_xml(60, "quarter") + _chord_xml(62, "quarter") + _chord_xml(64, "half")
+    )
+    measure_xml = "<Measure><voice>%s</voice><voice>%s</voice></Measure>" % (
+        voice_one, voice_two,
+    )
+    src = tmp_path / "triplet.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("triplet.mscx", _MSCX_MULTI % measure_xml)
+    out = tmp_path / "triplet_out.mscz"
+    mscz_inject.inject_mscz(
+        str(src), str(out), profile_name="full", octaves=True,
+    )
+
+    labels = _mscz_labels(out, 0)
+    # Voice 2's D4 (midi 62) is the carrier of the merged label on beat 2.
+    assert (1, 2.0, (62,), "D4/C5") in labels
+    # D4 no longer carries its own separate label.
+    assert not any(text == "D4" for *_, text in labels)

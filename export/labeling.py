@@ -229,6 +229,11 @@ class PartEvent:
     is_rest: bool = False
     target: object = None
     voice: object = None
+    # Exact onset within the measure, in quarter-note units. The .mscz path
+    # sets a ``fractions.Fraction`` so same-onset voices merge exactly (a float
+    # ``beat`` accumulates rounding error through triplets). ``None`` (music21
+    # path) falls back to ``beat``.
+    onset: object = None
 
 
 def _is_accidental_outside_key(pitch_obj, key_sharps: int) -> bool:
@@ -265,13 +270,15 @@ def _select_guided(parts: list[list[PartEvent]], key_sharps: int) -> list[PartEv
 
     for part in parts:
         prev_midi_by_voice: dict = {}
-        rest_beats = 0.0
+        rest_beats_by_voice: dict = {}
         seen_accidentals: set[str] = set()  # pitch names already labeled (per part)
         note_index = 0
 
         for ev in part:
             if ev.is_rest:
-                rest_beats += ev.quarter_length
+                rest_beats_by_voice[ev.voice] = (
+                    rest_beats_by_voice.get(ev.voice, 0.0) + ev.quarter_length
+                )
                 continue
 
             total += 1
@@ -289,7 +296,8 @@ def _select_guided(parts: list[list[PartEvent]], key_sharps: int) -> list[PartEv
                 for p in acc_pitches:
                     seen_accidentals.add(p.name)
 
-            # Rule 3: Re-entry after a rest >= 2 beats
+            # Rule 3: Re-entry after a rest >= 2 beats, within one voice
+            rest_beats = rest_beats_by_voice.get(ev.voice, 0.0)
             if priority is None and rest_beats >= 2.0:
                 priority = 2
 
@@ -305,7 +313,7 @@ def _select_guided(parts: list[list[PartEvent]], key_sharps: int) -> list[PartEv
             # Update state
             if ev.pitches:
                 prev_midi_by_voice[ev.voice] = ev.pitches[0].midi
-            rest_beats = 0.0
+            rest_beats_by_voice[ev.voice] = 0.0
             note_index += 1
 
     # Density cap: keep at most 20% of notes, preferring higher priority
@@ -333,6 +341,60 @@ def select_labels(parts: list[list[PartEvent]], profile, key_sharps: int = 0) ->
     if mode == "guided":
         return policy(parts, key_sharps)
     return policy(parts)
+
+
+def merge_same_onset_labels(parts, selected, label_for_event):
+    """Compute labels for ``selected`` events, merging same-onset notes per staff.
+
+    Notes in different voices on one staff can start together; MuseScore then
+    prints their separate labels on top of each other. For each onset on a
+    staff we keep one carrier note and give it the combined label: the member
+    labels ordered lowest pitch first (as :func:`label_for` orders dyads),
+    de-duplicated, and joined with ``/``. Every other note at that onset is
+    returned without a label. Different staves never merge.
+
+    Grace notes (zero metrical duration) play before the beat, not with it, so
+    each gets its own onset instead of merging into the note it ornaments.
+
+    ``label_for_event`` computes one event's label (``_apply_note_labels`` and
+    the .mscz writer pass their own ``label_for`` call). Yields
+    ``(target, label)`` pairs in ``selected`` order.
+    """
+    staff_of = {}
+    for staff_index, part in enumerate(parts):
+        for ev in part:
+            staff_of[id(ev)] = staff_index
+
+    groups: dict = {}
+    order: list = []
+    for ev in selected:
+        if ev.is_rest or not ev.pitches:
+            continue
+        label = label_for_event(ev)
+        if not label:
+            continue
+        if ev.quarter_length == 0:
+            key = ("grace", id(ev))
+        else:
+            onset = ev.onset if ev.onset is not None else ev.beat
+            key = (staff_of.get(id(ev)), ev.measure, onset)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append((ev, label))
+
+    for key in order:
+        entries = groups[key]
+        if len(entries) == 1:
+            ev, label = entries[0]
+            yield ev.target, label
+            continue
+        entries.sort(key=lambda item: item[0].pitches[0].midi)
+        labels = []
+        for _, label in entries:
+            if label not in labels:
+                labels.append(label)
+        yield entries[0][0].target, "/".join(labels)
 
 
 def _event_voice_key(note):

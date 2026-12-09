@@ -16,6 +16,7 @@ from export.labeling import (
     _simplify_chord_name,
     events_from_music21,
     label_for,
+    merge_same_onset_labels,
     select_labels,
 )
 from export.profiles import AnnotationProfile
@@ -172,14 +173,17 @@ def _find_free_lyric_number(note_obj) -> int:
 # Full mode: label every note
 # ---------------------------------------------------------------------------
 
-def _apply_note_labels(events, chord_info: dict | None, octaves: bool) -> int:
-    """Label each selected event through the shared ``label_for`` core."""
+def _apply_note_labels(parts, selected, chord_info: dict | None, octaves: bool) -> int:
+    """Label each selected event through the shared ``label_for`` core.
+
+    Same-onset notes on one staff are merged into a single combined label so
+    the printed page has no overprint (see ``merge_same_onset_labels``).
+    """
+    def label_for_event(ev):
+        return label_for(ev.pitches, chord_info, ev.measure, ev.beat, octaves)
+
     count = 0
-    for ev in events:
-        label = label_for(ev.pitches, chord_info, ev.measure, ev.beat, octaves)
-        if not label:
-            continue
-        n = ev.target
+    for n, label in merge_same_onset_labels(parts, selected, label_for_event):
         lyric_num = _find_free_lyric_number(n)
         n.addLyric(label, lyricNumber=lyric_num)
         count += 1
@@ -189,7 +193,9 @@ def _apply_note_labels(events, chord_info: dict | None, octaves: bool) -> int:
 def _inject_full_labels(score: Score, chord_info: dict | None, octaves: bool) -> None:
     """Full profile: every note gets a letter. Chords 3+ get chord name."""
     parts = [events_from_music21(p) for p in (score.parts or [score])]
-    count = _apply_note_labels(select_labels(parts, "all"), chord_info, octaves)
+    count = _apply_note_labels(
+        parts, select_labels(parts, "all"), chord_info, octaves,
+    )
     log.debug("Full mode: injected labels on %d notes/chords", count)
 
 
@@ -204,7 +210,7 @@ def _inject_guided_labels(
     key_sharps = key_info.get("sharps_flats_count", 0) if key_info else 0
     parts = [events_from_music21(p) for p in (score.parts or [score])]
     selected = select_labels(parts, "guided", key_sharps=key_sharps)
-    count = _apply_note_labels(selected, chord_info, octaves)
+    count = _apply_note_labels(parts, selected, chord_info, octaves)
 
     total = sum(1 for part in parts for ev in part if not ev.is_rest and ev.pitches)
     pct = round(count / max(total, 1) * 100, 1)
