@@ -22,6 +22,7 @@ def _snapshot(directory):
 def isolate_app(tmp_path, monkeypatch):
     import app
     import config
+    import webcache
     from llm import chord_names, explain
 
     real_cache = config.CACHE_DIR
@@ -30,7 +31,7 @@ def isolate_app(tmp_path, monkeypatch):
     export_before = _snapshot(real_export)
 
     monkeypatch.setattr(app, "LIBRARY_DIRS", [tmp_path])
-    monkeypatch.setattr(app, "_analysis_cache", {})
+    monkeypatch.setattr(webcache, "_analysis_cache", {})
     # ``app`` imports these from ``config`` inside functions, so patch config.
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(config, "EXPORT_DIR", tmp_path / "export")
@@ -133,14 +134,14 @@ def test_batch_one_reports_ok_then_cached(client, musicxml_score_file):
 
 
 def test_export_returns_musicxml_attachment(client, musicxml_score_file):
-    import app
+    import webcache
 
     analyzed = client.post(
         "/analyze/batch-one",
         json={"path": str(musicxml_score_file), "skip_llm": "1"},
     )
     assert analyzed.status_code == 200
-    cache_id = next(iter(app._analysis_cache.values()))["cache_id"]
+    cache_id = next(iter(webcache._analysis_cache.values()))["cache_id"]
 
     resp = client.post(
         "/export",

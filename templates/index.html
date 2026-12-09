@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sheet Music Analyzer</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<div class="page">
+    <h1>Sheet Music Analyzer</h1>
+    <p class="subtitle">Pick a .mscz from your library or drop a file in</p>
+
+    <!-- Tabs -->
+    <div class="tabs">
+        <button class="tab active" data-tab="library">My Library</button>
+        <button class="tab" data-tab="upload">Upload File</button>
+    </div>
+
+    <!-- Library tab -->
+    <div class="tab-panel active" id="panel-library">
+        <div style="display:flex;gap:0.5rem;align-items:center;">
+            <input type="text" class="search-box" id="searchBox"
+                   placeholder="Search your files..." autocomplete="off" style="flex:1;">
+            <button id="refreshBtn" title="Rescan library folders"
+                    style="padding:0.5rem 0.75rem;background:var(--surface2);color:var(--text-muted);border:1px solid var(--border);border-radius:8px;cursor:pointer;font-size:0.85rem;flex-shrink:0;transition:all 0.15s;"
+                    onmouseover="this.style.background='var(--accent)';this.style.color='white';this.style.borderColor='var(--accent)'"
+                    onmouseout="this.style.background='var(--surface2)';this.style.color='var(--text-muted)';this.style.borderColor='var(--border)'">&#x21bb; Refresh</button>
+        </div>
+        <div class="file-list" id="fileList"></div>
+    </div>
+
+    <!-- Upload tab -->
+    <div class="tab-panel" id="panel-upload">
+        <div class="dropzone" id="dropzone">
+            <div class="dropzone-icon">&#119070;</div>
+            <div class="dropzone-text">Drop your sheet music here, or click to browse</div>
+            <div class="dropzone-hint">.mscz &middot; .musicxml &middot; .mxl &middot; .mscx</div>
+            <input type="file" id="fileInput" name="file"
+                   accept=".musicxml,.mxl,.xml,.mscz,.mscx">
+        </div>
+        <div class="file-name-display" id="uploadFileName"></div>
+    </div>
+
+    <!-- Shared bottom -->
+    <div class="bottom">
+        <div class="options">
+            <label class="option">
+                <input type="checkbox" id="skipLlm">
+                Skip AI explanation
+            </label>
+        </div>
+        <button class="analyze-btn" id="analyzeBtn" disabled>Analyze</button>
+        <button class="analyze-btn" id="reanalyzeBtn" disabled style="background:var(--surface2);color:var(--text);border:1px solid var(--border);">Re-analyze</button>
+        <button class="analyze-btn" id="analyzeAllBtn" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);">Analyze All</button>
+        <div class="progress" id="progress"></div>
+    </div>
+</div>
+
+<script>window.LIBRARY = {{ library|tojson }};</script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
