@@ -4,6 +4,7 @@ import logging
 
 from music21.stream import Score
 
+from analyzer.key_analysis import _is_accidental_outside_key
 from analyzer.voices import voice_sequences
 
 log = logging.getLogger(__name__)
@@ -33,8 +34,8 @@ REFERENCE_DENSITY = 8  # notes per measure treated as "busy"
 DEFAULT_DENSITY = 4
 TEMPO_DENSITY_SCALE = 5
 
-# 4. Accidentals: key-signature accidentals plus a ratio of out-of-key notes.
-KEY_ACCIDENTAL_WEIGHT = 0.8
+# 4. Accidentals: ratio of notes outside the key signature. Diatonic
+#    key-signature accidentals are not chromatic, so they add nothing.
 ACCIDENTAL_RATIO_SCALE = 20
 
 # 5. Jump distance: position shifts wider than an octave, scaled by frequency.
@@ -107,22 +108,19 @@ def analyze_difficulty(score: Score, rhythm_info: dict, stats_info: dict, key_in
     tempo_density = (bpm / REFERENCE_BPM) * (density / REFERENCE_DENSITY)  # normalized
     scores["tempo_density"] = max(SCORE_MIN, min(round(tempo_density * TEMPO_DENSITY_SCALE), SCORE_MAX))
 
-    # 4. Accidentals frequency
-    sharps_flats = abs(key_info.get("sharps_flats_count", 0))
+    # 4. Accidentals frequency — only notes the key signature does not already
+    #    supply. A diatonic F# in G major is not an accidental here.
+    sharps_flats = key_info.get("sharps_flats_count", 0)
     accidental_count = 0
     for n in score.recurse().notes:
-        if not n.isChord:
-            if n.pitch.accidental and n.pitch.accidental.alter != 0:
+        for p in (n.pitches if n.isChord else [n.pitch]):
+            if _is_accidental_outside_key(p, sharps_flats):
                 accidental_count += 1
-        else:
-            for p in n.pitches:
-                if p.accidental and p.accidental.alter != 0:
-                    accidental_count += 1
 
     total = stats_info.get("total_notes", 1)
     accidental_ratio = accidental_count / max(total, 1)
     acc_score = max(SCORE_MIN, min(
-        round(sharps_flats * KEY_ACCIDENTAL_WEIGHT + accidental_ratio * ACCIDENTAL_RATIO_SCALE),
+        round(accidental_ratio * ACCIDENTAL_RATIO_SCALE),
         SCORE_MAX,
     ))
     scores["accidentals"] = acc_score
