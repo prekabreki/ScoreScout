@@ -12,17 +12,12 @@ from music21.stream import Score
 from music21 import expressions, harmony, tempo
 from music21.exceptions21 import StreamException
 
-from analyzer.difficulty import (
-    MARKER_HARD_LABEL,
-    MARKER_HARD_THRESHOLD,
-    MARKER_MODERATE_LABEL,
-    MARKER_MODERATE_THRESHOLD,
-)
 from export.labeling import (
-    _simplify_chord_name,
     events_from_music21,
     label_for,
     merge_same_onset_labels,
+    select_chord_symbols,
+    select_difficulty_markers,
     select_labels,
 )
 from export.profiles import AnnotationProfile
@@ -245,48 +240,25 @@ def _inject_guided_labels(
 
 def _inject_guided_chord_symbols(score: Score, chord_info: dict) -> None:
     """Add simplified chord symbols above staff, max 1 per measure, only on changes."""
-    progression = chord_info.get("chord_progression_full", [])
-    if not progression:
-        return
-
     top_part = score.parts[0] if score.parts else None
     if top_part is None:
         return
 
-    prev_symbol = None
-    last_measure = None
     count = 0
-
-    for entry in progression:
-        name = entry.get("name")
-        if not name:
-            continue
-
-        simple = _simplify_chord_name(name)
-        measure_num = entry.get("measure")
-
-        # Skip if same chord as previous or already placed one this measure
-        if simple == prev_symbol:
-            continue
-        if measure_num == last_measure:
-            continue
+    for entry in select_chord_symbols(chord_info):
+        simple = entry["name"]
+        measure_num = entry["measure"]
+        offset = entry["offset"]
 
         try:
             measure = top_part.measure(measure_num)
             if measure is None:
                 continue
-            # Prefer the measure offset in quarter lengths so compound meters
-            # and cut time line up; old cache entries only carry ``beat``.
-            offset = entry.get("offset")
-            if offset is None:
-                offset = entry.get("beat", 1.0) - 1.0
 
             try:
                 cs = harmony.ChordSymbol(simple)
                 measure.insert(offset, cs)
                 count += 1
-                prev_symbol = simple
-                last_measure = measure_num
             except Exception:
                 log.debug("Could not create ChordSymbol for '%s'", simple)
         except Exception:
@@ -305,26 +277,13 @@ def _inject_difficulty_markers(score: Score, difficulty_info: dict) -> None:
     All scoring happens in ``analyzer/difficulty.py`` over every part; this
     only turns its per-window scores into labels on the score.
     """
-    sections = difficulty_info.get("section_scores") or []
-    if not sections or not score.parts:
+    if not score.parts:
         return
 
     count = 0
-    marked_measures = set()
-
-    for section in sections:
-        avg = section.get("score", 0)
-
-        if avg >= MARKER_HARD_THRESHOLD:
-            label = MARKER_HARD_LABEL
-        elif avg >= MARKER_MODERATE_THRESHOLD:
-            label = MARKER_MODERATE_LABEL
-        else:
-            continue
-
-        m_num = section.get("start_measure")
-        if m_num in marked_measures:
-            continue
+    for marker in select_difficulty_markers(difficulty_info):
+        label = marker["label"]
+        m_num = marker["measure"]
 
         marker_measure = None
         for part in score.parts:
@@ -341,7 +300,6 @@ def _inject_difficulty_markers(score: Score, difficulty_info: dict) -> None:
         te.style.fontSize = 9
         te.style.fontWeight = "bold"
         marker_measure.insert(0, te)
-        marked_measures.add(m_num)
         count += 1
 
     log.debug("Guided mode: placed %d difficulty markers", count)

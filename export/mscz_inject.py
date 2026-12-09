@@ -20,6 +20,7 @@ music21 path in ``export.annotate``.
 
 import logging
 import os
+import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -32,6 +33,8 @@ from export.labeling import (
     label_for,
     merge_same_onset_labels,
     pitch_from_tpc,
+    select_chord_symbols,
+    select_difficulty_markers,
     select_labels,
     spell_midi,
 )
@@ -195,8 +198,9 @@ def inject_mscz(
     chord_info: dict | None = None,
     key_info: dict | None = None,
     note_names: str = "english",
+    difficulty_info: dict | None = None,
 ) -> str:
-    """Inject lyric annotations into a .mscz file.
+    """Inject annotations into a .mscz file.
 
     Args:
         mscz_path: Path to the original .mscz file.
@@ -207,6 +211,8 @@ def inject_mscz(
         key_info: Key analysis dict; its signed sharps/flats count spells
             MuseScore MIDI ints the same way the music21 path spells notes.
         note_names: 'english' or 'icelandic' note-name spelling.
+        difficulty_info: Difficulty analysis dict; its per-window scores place
+            ``<StaffText>`` markers on the guided profile.
 
     Returns:
         Path to the output .mscz file.
@@ -261,6 +267,11 @@ def inject_mscz(
             content_staves, profile, key_sharps, chord_info, octaves, division,
             note_names,
         )
+
+        if profile.chord_symbols and chord_info:
+            _inject_guided_chord_symbols(content_staves, chord_info, division)
+        if profile.difficulty_markers and difficulty_info:
+            _inject_difficulty_markers(content_staves, difficulty_info)
 
         log.info("Injected %d lyric labels into %s", total_injected, Path(mscz_path).name)
 
@@ -457,4 +468,206 @@ def _inject_labels(
         target.insert(note_idx, lyrics)
         count += 1
 
+    return count
+
+
+# ---------------------------------------------------------------------------
+# Guided chord symbols and difficulty markers (XML writers)
+# ---------------------------------------------------------------------------
+#
+# The selection policy (which chords, which measures) lives in
+# ``export.labeling.select_chord_symbols`` / ``select_difficulty_markers`` and
+# is shared with the music21 path. What lives here is only the output adapter:
+# it turns a selected chord symbol into a MuseScore ``<Harmony>`` element and a
+# selected difficulty window into a ``<StaffText>`` element, and places each at
+# the same offset the music21 writer uses.
+
+# Line-of-fifths offset per natural letter (C at 14), for spelling MuseScore's
+# ``<root>``/``<bass>`` tpc from a chord-symbol root letter.
+_LETTER_FIFTHS = {"C": 0, "G": 1, "D": 2, "A": 3, "E": 4, "B": 5, "F": -1}
+
+# music21 chord-symbol extensions that MuseScore spells differently. Everything
+# else ("m", "7", "maj7", "m7", "dim", "6", "m6", "9", "11", "13", "sus2",
+# ...) is spelled identically by both.
+_EXTENSION_MAP = {
+    "o": "dim",
+    "o7": "dim7",
+    "ø": "m7b5",
+    "ø7": "m7b5",
+    "+": "aug",
+    "sus": "sus4",
+}
+
+_CHORD_ROOT_RE = re.compile(r"^([A-G])([#b]{0,2})(.*)$")
+
+
+def _staff_measures(staff: ET.Element) -> list[ET.Element]:
+    """The ``<Measure>`` children of a staff, in document order."""
+    return [c for c in staff if c.tag == "Measure"]
+
+
+def _voice_of(measure: ET.Element) -> ET.Element:
+    """The voice container measure-level annotations are written into.
+
+    Some .mscx files wrap notes in ``<voice>`` elements, others place
+    ``<Chord>``/``<Rest>`` directly under ``<Measure>``; annotations go into
+    the first voice when present, else the measure itself.
+    """
+    for child in measure:
+        if child.tag == "voice":
+            return child
+    return measure
+
+
+def _location_element(fraction: Fraction) -> ET.Element:
+    """A relative ``<location>`` element for an off-grid cursor jump.
+
+    ``fraction`` is the delta in whole-note units (1 whole note == 4 quarter
+    lengths), matching how MuseScore serializes a chord symbol that does not
+    line up with a note boundary.
+    """
+    loc = ET.Element("location")
+    frac = ET.SubElement(loc, "fractions")
+    frac.text = "%d/%d" % (fraction.numerator, fraction.denominator)
+    return loc
+
+
+def _insert_at_offset(
+    voice: ET.Element, offset, element: ET.Element, division: int = 480,
+) -> None:
+    """Insert ``element`` into ``voice`` at ``offset`` quarter lengths.
+
+    Walks the voice with the same cursor as :func:`_collect_events` (tuplets
+    scale duration, ``<location>`` jumps the cursor) and inserts the element in
+    document order, which is what determines an element's tick in MuseScore's
+    serialization. When the offset falls inside a sounding element, a pair of
+    relative ``<location>`` elements places it there — the same layout MuseScore
+    itself writes for off-grid chord symbols.
+    """
+    target = Fraction(offset)
+    cursor = Fraction(0)
+    tuplets: list[Fraction] = []
+
+    def duration_of(elem: ET.Element) -> Fraction:
+        ratio = Fraction(1)
+        for tuplet in tuplets:
+            ratio *= tuplet
+        return _dur_quarters_frac(elem, ratio)
+
+    for i, child in enumerate(list(voice)):
+        if child.tag == "Tuplet":
+            tuplets.append(_tuplet_ratio_frac(child))
+            continue
+        if child.tag == "endTuplet":
+            if tuplets:
+                tuplets.pop()
+            continue
+        if child.tag == "location":
+            cursor = _location_quarters(child, division)
+            continue
+        if child.tag in ("Chord", "Rest"):
+            start = cursor
+            end = start + duration_of(child)
+            if target <= start:
+                voice.insert(i, element)
+                return
+            if start < target < end:
+                before = target - end
+                voice.insert(i + 1, _location_element(Fraction(before, 4)))
+                voice.insert(i + 2, element)
+                voice.insert(i + 3, _location_element(Fraction(-before, 4)))
+                return
+            cursor = end
+
+    voice.append(element)
+
+
+def _harmony_element(name: str) -> ET.Element | None:
+    """Build a ``<Harmony>`` element for a simplified chord-symbol string.
+
+    Returns ``None`` when ``name`` is not a plain root+extension chord symbol
+    (e.g. a roman-numeral figure), mirroring the music21 writer, which skips
+    symbols ``harmony.ChordSymbol`` cannot parse.
+    """
+    if not name:
+        return None
+    match = _CHORD_ROOT_RE.match(name)
+    if not match:
+        return None
+    letter, accidental, extension = match.group(1), match.group(2), match.group(3)
+
+    alter = 0
+    if accidental:
+        alter = len(accidental) if accidental[0] == "#" else -len(accidental)
+    tpc = 14 + _LETTER_FIFTHS[letter] + 7 * alter
+
+    harmony_el = ET.Element("Harmony")
+    info = ET.SubElement(harmony_el, "harmonyInfo")
+    mapped = _EXTENSION_MAP.get(extension, extension)
+    if mapped:
+        name_el = ET.SubElement(info, "name")
+        name_el.text = mapped
+    root_el = ET.SubElement(info, "root")
+    root_el.text = str(tpc)
+    return harmony_el
+
+
+def _staff_text_element(label: str) -> ET.Element:
+    """A ``<StaffText>`` marker, bold at size 9 like the music21 path."""
+    staff_text = ET.Element("StaffText")
+    text = ET.SubElement(staff_text, "text")
+    font = ET.SubElement(text, "font")
+    font.set("size", "9")
+    bold = ET.SubElement(text, "b")
+    bold.text = label
+    return staff_text
+
+
+def _inject_guided_chord_symbols(
+    content_staves: list[ET.Element], chord_info: dict, division: int = 480,
+) -> int:
+    """Write selected chord symbols as ``<Harmony>`` elements on the top staff."""
+    selected = select_chord_symbols(chord_info)
+    if not selected or not content_staves:
+        return 0
+
+    measures = _staff_measures(content_staves[0])
+    count = 0
+    for entry in selected:
+        harmony_el = _harmony_element(entry["name"])
+        if harmony_el is None:
+            continue
+        idx = entry["measure"] - 1
+        if idx < 0 or idx >= len(measures):
+            continue
+        _insert_at_offset(
+            _voice_of(measures[idx]), entry["offset"], harmony_el, division,
+        )
+        count += 1
+
+    log.debug("Injected %d chord symbols", count)
+    return count
+
+
+def _inject_difficulty_markers(
+    content_staves: list[ET.Element], difficulty_info: dict, division: int = 480,
+) -> int:
+    """Write selected difficulty windows as ``<StaffText>`` on the top staff."""
+    markers = select_difficulty_markers(difficulty_info)
+    if not markers or not content_staves:
+        return 0
+
+    measures = _staff_measures(content_staves[0])
+    count = 0
+    for marker in markers:
+        idx = marker["measure"] - 1
+        if idx < 0 or idx >= len(measures):
+            continue
+        _insert_at_offset(
+            _voice_of(measures[idx]), 0, _staff_text_element(marker["label"]),
+            division,
+        )
+        count += 1
+
+    log.debug("Placed %d difficulty markers", count)
     return count

@@ -105,6 +105,7 @@ def export_annotated(
                     chord_info=analysis.get("chords"),
                     key_info=analysis.get("key"),
                     note_names=note_names,
+                    difficulty_info=analysis.get("difficulty"),
                 )
             else:
                 annotated = _annotate(score, analysis, profile)

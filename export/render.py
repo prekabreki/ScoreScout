@@ -178,6 +178,7 @@ def export_pdf_from_mscz(
     chord_info: dict | None = None,
     key_info: dict | None = None,
     note_names: str = "english",
+    difficulty_info: dict | None = None,
 ) -> str:
     """Export PDF by injecting annotations directly into a .mscz file.
 
@@ -195,7 +196,7 @@ def export_pdf_from_mscz(
 
     try:
         inject_mscz(mscz_path, tmp_mscz, profile_name, octaves, chord_info, key_info,
-                    note_names)
+                    note_names, difficulty_info)
 
         log.info("Rendering injected .mscz via MuseScore: %s", output_path)
         result = subprocess.run(
