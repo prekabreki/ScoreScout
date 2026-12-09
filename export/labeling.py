@@ -39,6 +39,48 @@ def _note_name(pitch_obj, octaves: bool) -> str:
     return display_name(pitch_obj.nameWithOctave if octaves else pitch_obj.name)
 
 
+# Icelandic note names differ from English: natural B is H, B-flat is B, and
+# accidentals take an -es (flat) or -ís (sharp) suffix. Keyed by (letter,
+# accidental) so the flat rows are matched before the B-natural row and "Bb"
+# can never become "Hb". Octave digits are left untouched.
+_ICELANDIC_NAMES = {
+    ("B", ""): "H",
+    ("B", "b"): "B",
+    ("A", "b"): "As",
+    ("E", "b"): "Es",
+    ("D", "b"): "Des",
+    ("G", "b"): "Ges",
+    ("C", "b"): "Ces",
+    ("F", "b"): "Fes",
+    ("F", "#"): "Fís",
+    ("B", "#"): "Hís",
+    ("C", "#"): "Cís",
+    ("D", "#"): "Dís",
+    ("G", "#"): "Gís",
+    ("A", "#"): "Aís",
+}
+
+# Only the label start or a slash (a dyad member or slash-chord bass) begins a
+# note name. Chord-quality text after the root ("m", "sus", "add", "dim") can
+# therefore never be mistaken for a note letter.
+_NOTE_NAME_START_RE = re.compile(r"(^|/)([A-G])(#+|b+)?")
+
+
+def _localize_note_names(label: str, note_names: str) -> str:
+    """Rewrite English note names in ``label`` into Icelandic spelling."""
+    if note_names != "icelandic":
+        return label
+
+    def replace(match: re.Match) -> str:
+        prefix, letter, accidental = match.group(1), match.group(2), match.group(3) or ""
+        mapped = _ICELANDIC_NAMES.get((letter, accidental))
+        if mapped is None:
+            return prefix + letter + accidental
+        return prefix + mapped
+
+    return _NOTE_NAME_START_RE.sub(replace, label)
+
+
 def _simplify_chord_name(symbol: str) -> str:
     """Strip inversions for beginner readability: 'Bm7/D' -> 'Bm7'."""
     if not symbol:
@@ -101,6 +143,7 @@ def label_for(
     measure=0,
     beat=1.0,
     octaves: bool = False,
+    note_names: str = "english",
 ) -> str | None:
     """Return the beginner label for one note or chord, or ``None`` for nothing.
 
@@ -108,6 +151,10 @@ def label_for(
     of truth for both export paths: a 3+ note chord prefers an analyzed chord
     name, a dyad shows both notes (collapsing an octave duplicate unless octaves are shown),
     and a single note shows its spelled name.
+
+    ``note_names`` selects the note-name language: ``"english"`` (default) or
+    ``"icelandic"`` (B→H, Bb→B, Ab→As, F#→Fís). It applies to note labels and
+    to chord-name roots/bass notes; ``"english"`` output is unchanged.
     """
     if not pitches:
         return None
@@ -117,23 +164,24 @@ def label_for(
     names = [_note_name(p, octaves) for p in ordered]
 
     if count == 1:
-        return names[0]
-    if count == 2:
+        label = names[0]
+    elif count == 2:
         # An octave doubling reads as one note, unless octave numbers are
         # shown: then "G5" alone would hide which G the upper note is.
-        if names[0] == names[1]:
-            return names[0]
-        return "/".join(names)
+        label = names[0] if names[0] == names[1] else "/".join(names)
+    else:
+        chord_name = _lookup_chord_name(chord_info, measure, beat)
+        if chord_name and "power" in chord_name.lower():
+            # Power chords are guitar jargon — show actual note names
+            label = "/".join(names)
+        elif chord_name:
+            label = chord_name
+        elif count > 3:
+            label = "/".join(names[:3]) + "+"
+        else:
+            label = "/".join(names)
 
-    chord_name = _lookup_chord_name(chord_info, measure, beat)
-    if chord_name and "power" in chord_name.lower():
-        # Power chords are guitar jargon — show actual note names
-        return "/".join(names)
-    if chord_name:
-        return chord_name
-    if count > 3:
-        return "/".join(names[:3]) + "+"
-    return "/".join(names)
+    return _localize_note_names(label, note_names)
 
 
 # ---------------------------------------------------------------------------

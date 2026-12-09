@@ -69,6 +69,73 @@ def test_label_for_empty_is_none():
 
 
 # ---------------------------------------------------------------------------
+# label_for: Icelandic note names
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name,expected", [
+    ("B4", "H"),      # natural B -> H
+    ("B-4", "B"),     # B-flat -> B (flats are mapped before naturals)
+    ("A-4", "As"),
+    ("E-4", "Es"),
+    ("D-4", "Des"),
+    ("G-4", "Ges"),
+    ("C-4", "Ces"),
+    ("F-4", "Fes"),
+    ("F#4", "Fís"),
+    ("B#4", "Hís"),
+    ("C#4", "Cís"),
+    ("G#4", "Gís"),
+    ("A4", "A"),      # naturals other than B are unchanged
+])
+def test_label_for_icelandic_mapping(name, expected):
+    assert labeling.label_for([pitch.Pitch(name)], note_names="icelandic") == expected
+
+
+def test_label_for_icelandic_keeps_octave_numbers():
+    assert labeling.label_for(
+        [pitch.Pitch("B4")], octaves=True, note_names="icelandic",
+    ) == "H4"
+    assert labeling.label_for(
+        [pitch.Pitch("F#5")], octaves=True, note_names="icelandic",
+    ) == "Fís5"
+
+
+def test_label_for_icelandic_slash_label():
+    ps = [pitch.Pitch("B3"), pitch.Pitch("F4"), pitch.Pitch("A-4")]
+    assert labeling.label_for(
+        ps, octaves=True, note_names="icelandic",
+    ) == "H3/F4/As4"
+
+
+def test_label_for_icelandic_chord_root():
+    chord_info = {"chord_progression_full": [
+        {"measure": 1, "beat": 1.0, "name": "Bø7"},
+    ]}
+    ps = [pitch.Pitch("B4"), pitch.Pitch("D5"), pitch.Pitch("F5")]
+    assert labeling.label_for(
+        ps, chord_info, 1, 1.0, note_names="icelandic",
+    ) == "Hø7"
+
+
+def test_label_for_icelandic_chord_flat_root_and_quality():
+    # Bb root becomes B; the quality letters ("maj", "dim") are never treated
+    # as note letters.
+    maj = {"chord_progression_full": [
+        {"measure": 1, "beat": 1.0, "name": "B-maj7"},
+    ]}
+    dim = {"chord_progression_full": [
+        {"measure": 1, "beat": 1.0, "name": "Bdim"},
+    ]}
+    triad = [pitch.Pitch("B-4"), pitch.Pitch("D5"), pitch.Pitch("F5")]
+    assert labeling.label_for(
+        triad, maj, 1, 1.0, note_names="icelandic",
+    ) == "Bmaj7"
+    assert labeling.label_for(
+        triad, dim, 1, 1.0, note_names="icelandic",
+    ) == "Hdim"
+
+
+# ---------------------------------------------------------------------------
 # spell_midi
 # ---------------------------------------------------------------------------
 

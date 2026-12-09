@@ -1124,6 +1124,7 @@ def export_annotated():
     profile_name = data.get("profile", "full")
     fmt = data.get("format", "musicxml")
     include_octaves = data.get("octaves", False)
+    note_names = data.get("note_names", "english")
     include_chord_guide = data.get("chord_guide", False)
     include_text_guide = data.get("text_guide", False)
 
@@ -1176,6 +1177,7 @@ def export_annotated():
             out_path=str(EXPORT_DIR / f"{disk_stem}.{fmt}"),
             profile_name=profile_name,
             include_octaves=include_octaves,
+            note_names=note_names,
             source_path=source_path,
             include_chord_guide=include_chord_guide,
             include_text_guide=include_text_guide,

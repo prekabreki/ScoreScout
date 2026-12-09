@@ -531,6 +531,10 @@ def _render_export_controls(cache_id: str | None, export_formats: list[str] | No
         <select id="exportFormat" style="padding:0.5rem 0.75rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:0.85rem;">
             {format_options}
         </select>
+        <select id="exportNoteNames" style="padding:0.5rem 0.75rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:0.85rem;">
+            <option value="english">English note names</option>
+            <option value="icelandic">Icelandic note names (H, -ís, -es)</option>
+        </select>
         <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem;color:var(--text-muted);cursor:pointer;">
             <input type="checkbox" id="exportOctaves" style="accent-color:var(--accent);width:14px;height:14px;">
             Octave numbers
@@ -590,6 +594,7 @@ async function doExport() {{
                 profile: document.getElementById('exportProfile').value,
                 format: fmt,
                 octaves: document.getElementById('exportOctaves').checked,
+                note_names: document.getElementById('exportNoteNames').value,
                 chord_guide: chordGuide,
                 text_guide: textGuide
             }})
