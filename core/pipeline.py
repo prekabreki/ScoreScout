@@ -21,7 +21,7 @@ from analyzer.difficulty import analyze_difficulty
 from analyzer.note_annotations import generate_annotations
 from llm.chord_names import identify_chords
 
-log = logging.getLogger("sheet_music_analyzer")
+log = logging.getLogger("scorescout")
 
 UNKNOWN_TITLE = "Unknown"
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from analyzer.parser import SUPPORTED_EXTENSIONS
 from webcache import _cache_entry_for_path
 
-log = logging.getLogger("sheet_music_analyzer")
+log = logging.getLogger("scorescout")
 
 
 def _path_within(resolved: Path, lib: Path) -> bool:

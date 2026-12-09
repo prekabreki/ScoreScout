@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# Test-only dependencies (kept out of requirements.txt).
+pytest>=8.0,<10
