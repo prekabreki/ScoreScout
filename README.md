@@ -84,6 +84,11 @@ python cli.py score.mscz --export annotated.musicxml --annotations guided --octa
 
 Accepts `.mscz`, `.mscx`, `.musicxml`, `.mxl`, and `.xml`.
 
+`--export` writes exactly the path you give (creating any missing parent directories), so
+`--export out.pdf` produces `./out.pdf` and `--export build/out.pdf` produces `build/out.pdf`. No
+profile suffix is added. A bare filename is written in the current directory. The CLI prints the
+final written path on stdout. `PIANO_FORMATTER_EXPORT_DIR` is not used for CLI output.
+
 `--annotations` profiles: `full` (every note), `guided` (selective), `clean` (no annotations, original engraving (plus the optional chord-reference page)).
 Add `--octaves` for octave numbers (C4 vs C), `--chord-guide` for the reference page, and
 `--text-guide` to append Claude's written guide to a PDF export.
@@ -119,7 +124,9 @@ failing — install MuseScore 4 if you need rendered PDFs.
 ## Configuration
 
 - `PIANO_FORMATTER_LIBRARY_DIRS` — `os.pathsep`-separated score-library directories.
-- `PIANO_FORMATTER_EXPORT_DIR` — where annotated exports are written.
+- `PIANO_FORMATTER_EXPORT_DIR` — anchors the `.scorescout-tmp` scratch directory beside it; it is no
+  longer a destination for CLI or web exports (web exports render into a per-request temp dir that is
+  removed afterwards).
 - `ANTHROPIC_API_KEY` — enables the optional LLM guide and chord-identification pass.
 - `CLAUDE_MODEL` — overrides the Claude model used for those calls (defaults to `claude-sonnet-5`).
 

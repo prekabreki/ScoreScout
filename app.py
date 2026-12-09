@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Sheet Music Analyzer — Web interface."""
 
+import io
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import traceback
@@ -14,7 +16,7 @@ from flask import Flask, jsonify, render_template, request, send_file
 
 from analyzer.parser import SUPPORTED_EXTENSIONS
 from output.html import render_html
-from export.render import get_available_formats
+from export.render import get_available_formats, musescore_tempdir
 from core import export as core_export
 from library import _path_within, default_library_dirs, scan_library
 from webcache import (
@@ -226,14 +228,12 @@ def export_annotated():
     title = analysis.get("metadata", {}).get("title", "annotated")
     safe_title = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip()
 
-    # On-disk filenames carry a per-request token so concurrent web requests
-    # for the same title can't clobber each other's intermediate/output files
-    # in the shared EXPORT_DIR (M5). The user-facing download name stays clean.
+    # Each request renders into its own scratch directory under home (so a
+    # Flatpak MuseScore can see it) and the directory is removed afterwards;
+    # nothing is left behind in EXPORT_DIR. The user-facing download name stays
+    # clean, and the per-request token keeps intermediate names unique.
     token = uuid.uuid4().hex[:8]
     disk_stem = f"{safe_title}_{profile_name}_{token}"
-
-    from config import EXPORT_DIR
-    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
 
     # Reuse a cached explanation for the optional text guide; persist any newly
     # generated one so we never call Claude twice for the same score.
@@ -243,10 +243,11 @@ def export_annotated():
         entry["explanation"] = text
         _cache_save_disk(cache_id, entry)
 
+    tmp_dir = musescore_tempdir()
     try:
         result = core_export.export_annotated(
             score, analysis, fmt,
-            out_path=str(EXPORT_DIR / f"{disk_stem}.{fmt}"),
+            out_path=str(tmp_dir / f"{disk_stem}.{fmt}"),
             profile_name=profile_name,
             include_octaves=include_octaves,
             note_names=note_names,
@@ -256,15 +257,29 @@ def export_annotated():
             explanation=explanation,
             on_explanation=_store_explanation,
         )
+        filename = f"{safe_title}_{profile_name}.{result.fmt}"
+        with open(result.path, "rb") as f:
+            payload = f.read()
     except ValueError as e:
         return jsonify(error=str(e)), 400
     except Exception as e:
         log.error("Export failed: %s", e)
         log.debug(traceback.format_exc())
         return jsonify(error=str(e)), 500
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    filename = f"{safe_title}_{profile_name}.{result.fmt}"
-    return send_file(result.path, as_attachment=True, download_name=filename)
+    mimetype = {
+        "musicxml": "application/vnd.recordare.musicxml+xml",
+        "pdf": "application/pdf",
+        "png": "image/png",
+    }.get(result.fmt, "application/octet-stream")
+    return send_file(
+        io.BytesIO(payload),
+        as_attachment=True,
+        download_name=filename,
+        mimetype=mimetype,
+    )
 
 
 if __name__ == "__main__":
