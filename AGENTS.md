@@ -8,7 +8,8 @@ reports.
 ## Build & run
 
 ```bash
-pip install -r requirements.txt        # music21, anthropic, flask, fpdf2, pypdf, pytest
+pip install -r requirements.txt        # music21, anthropic, flask, fpdf2, pypdf
+pip install -r requirements-dev.txt    # pytest (tests only)
 python app.py                          # web UI
 python cli.py <score-file>             # CLI; see cli.py --help
 ANTHROPIC_API_KEY= python cli.py <file> --no-llm   # fully offline
@@ -30,8 +31,8 @@ absent). CI runs on push/PR (`.github/workflows/ci.yml`).
   (`export/annotate.py` + `export/render.py`). The two can label the same notes slightly differently.
 - **MuseScore is required for PDF/PNG and `.mscz` parsing** — if it isn't found, export silently falls
   back to MusicXML.
-- **Paths are configurable via env** — `PIANO_FORMATTER_LIBRARY_DIRS` and `PIANO_FORMATTER_EXPORT_DIR`
-  override the per-OS home-relative defaults.
+- **Paths are configurable via env** — `SCORESCOUT_LIBRARY_DIRS` and `SCORESCOUT_EXPORT_DIR`
+  override the per-OS home-relative defaults (the old `PIANO_FORMATTER_*` names still work).
 - **Flatpak MuseScore needs `/tmp` access** — see Troubleshooting in the README.
 
 ## Architecture

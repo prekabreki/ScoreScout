@@ -1,0 +1,3 @@
+# Test-only dependencies. Install alongside the runtime deps:
+#   pip install -r requirements.txt -r requirements-dev.txt
+pytest>=8.0,<10

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sheet Music Analyzer — CLI entry point."""
+"""ScoreScout — CLI entry point."""
 
 import argparse
 import json
@@ -18,7 +18,7 @@ from llm.explain import generate_explanation
 from output.markdown import render_markdown
 from output.html import render_html
 
-log = logging.getLogger("sheet_music_analyzer")
+log = logging.getLogger("scorescout")
 
 
 def setup_logging(debug: bool = False, log_file: str | None = None):
@@ -167,11 +167,7 @@ def main():
     else:
         explanation = None
         if not args.no_llm:
-            try:
-                explanation = generate_explanation(analysis)
-            except Exception as e:
-                log.warning("LLM explanation failed: %s — continuing without it", e)
-                log.debug(traceback.format_exc())
+            explanation = generate_explanation(analysis)
 
         if args.format == "html":
             output = render_html(analysis, explanation)

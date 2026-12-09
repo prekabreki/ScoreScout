@@ -54,7 +54,7 @@ This starts a local server and opens `http://localhost:5000` in your browser. Fr
 
 1. **Give it a score** — drag a file onto the **Upload File** tab (`.mscz`, `.mscx`, `.musicxml`,
    `.mxl`), or pick one from the **My Library** tab (populated from the folders in
-   `PIANO_FORMATTER_LIBRARY_DIRS`).
+   `SCORESCOUT_LIBRARY_DIRS`).
 2. **Choose whether to use AI** — tick **Skip AI explanation** to stay fully offline (no
    `ANTHROPIC_API_KEY` needed); leave it unticked for the plain-language guide.
 3. **Click Analyze.** The report appears in the page — key, chords, rhythm, structure, a 1–10
@@ -118,15 +118,18 @@ failing — install MuseScore 4 if you need rendered PDFs.
 
 ## Configuration
 
-- `PIANO_FORMATTER_LIBRARY_DIRS` — `os.pathsep`-separated score-library directories.
-- `PIANO_FORMATTER_EXPORT_DIR` — where annotated exports are written.
+- `SCORESCOUT_LIBRARY_DIRS` — `os.pathsep`-separated score-library directories.
+- `SCORESCOUT_EXPORT_DIR` — where annotated exports are written.
 - `ANTHROPIC_API_KEY` — enables the optional LLM guide and chord-identification pass.
-- `CLAUDE_MODEL` — overrides the Claude model used for those calls (defaults to `claude-sonnet-5`).
+- `CLAUDE_MODEL` — overrides the Claude model used for those calls (defaults to `claude-sonnet-5-5`).
+
+The old `PIANO_FORMATTER_LIBRARY_DIRS` / `PIANO_FORMATTER_EXPORT_DIR` names are still read as
+fallbacks.
 
 ## Development
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-dev.txt
 pytest -q      # no API key or MuseScore needed — the LLM is mocked and MuseScore-gated tests skip
 ```
 

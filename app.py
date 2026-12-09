@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sheet Music Analyzer — Web interface."""
+"""ScoreScout — Web interface."""
 
 import json
 import logging
@@ -24,7 +24,7 @@ from export.render import get_available_formats
 from core.pipeline import run_analysis
 from core import export as core_export
 
-log = logging.getLogger("sheet_music_analyzer")
+log = logging.getLogger("scorescout")
 
 # ── Analysis cache (in-memory + disk persistence) ──
 # In-memory: keyed by resolved file path.
@@ -248,7 +248,7 @@ def _cache_get_full(filepath: str) -> dict | None:
     return entry
 
 # ── Library folders ──
-# Override with PIANO_FORMATTER_LIBRARY_DIRS (os.pathsep-separated); otherwise
+# Override with SCORESCOUT_LIBRARY_DIRS (os.pathsep-separated); otherwise
 # fall back to a sensible per-OS default. Windows keeps the OneDrive\Piano
 # layout (home-relative, so it works for any user account).
 def _default_library_dirs() -> list[Path]:
@@ -257,7 +257,10 @@ def _default_library_dirs() -> list[Path]:
     return [Path.home() / "Piano" / "mscz"]
 
 
-_env_library_dirs = os.environ.get("PIANO_FORMATTER_LIBRARY_DIRS", "")
+_env_library_dirs = (
+    os.environ.get("SCORESCOUT_LIBRARY_DIRS")
+    or os.environ.get("PIANO_FORMATTER_LIBRARY_DIRS", "")
+)
 LIBRARY_DIRS = (
     [Path(p) for p in _env_library_dirs.split(os.pathsep) if p]
     if _env_library_dirs
@@ -320,7 +323,7 @@ UPLOAD_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sheet Music Analyzer</title>
+<title>ScoreScout</title>
 <style>
 :root {
     --bg: #0f1117;
@@ -583,7 +586,7 @@ h1 {
 <body>
 
 <div class="page">
-    <h1>Sheet Music Analyzer</h1>
+    <h1>ScoreScout</h1>
     <p class="subtitle">Pick a .mscz from your library or drop a file in</p>
 
     <!-- Tabs -->
@@ -959,15 +962,11 @@ def _run_analysis_pipeline(filepath: str, original_name: str, skip_llm: bool,
 
         # If we have no explanation yet and LLM is requested, generate it now
         if explanation is None and not skip_llm:
-            try:
-                explanation = generate_explanation(analysis)
-                cached["explanation"] = explanation
-                # Persist updated explanation to disk
-                key = _cache_key_for_path(filepath)
-                _cache_save_disk(key, cached)
-            except Exception as e:
-                log.warning("LLM explanation failed: %s", e)
-                log.debug(traceback.format_exc())
+            explanation = generate_explanation(analysis)
+            cached["explanation"] = explanation
+            # Persist updated explanation to disk
+            key = _cache_key_for_path(filepath)
+            _cache_save_disk(key, cached)
 
         export_formats = get_available_formats()
         return render_html(analysis, explanation, cache_id=cache_id, export_formats=export_formats)
@@ -979,11 +978,7 @@ def _run_analysis_pipeline(filepath: str, original_name: str, skip_llm: bool,
 
     explanation = None
     if not skip_llm:
-        try:
-            explanation = generate_explanation(analysis)
-        except Exception as e:
-            log.warning("LLM explanation failed: %s", e)
-            log.debug(traceback.format_exc())
+        explanation = generate_explanation(analysis)
 
     cache_id = _cache_put(score, analysis, explanation=explanation, filepath=filepath,
                           persist=persist)
@@ -1066,10 +1061,7 @@ def analyze_batch_one():
 
         explanation = None
         if not skip_llm:
-            try:
-                explanation = generate_explanation(analysis)
-            except Exception as e:
-                log.warning("LLM explanation failed: %s", e)
+            explanation = generate_explanation(analysis)
 
         _cache_put(score, analysis, explanation=explanation, filepath=str(resolved))
         return jsonify(status="ok", title=analysis.get("metadata", {}).get("title", ""))
@@ -1198,6 +1190,6 @@ if __name__ == "__main__":
     _cache_load_disk()
     port = int(os.environ.get("PORT", 5000))
     log.info("Starting web server on http://localhost:%d", port)
-    print(f"\n  Sheet Music Analyzer running at: http://localhost:{port}\n")
+    print(f"\n  ScoreScout running at: http://localhost:{port}\n")
     webbrowser.open(f"http://localhost:{port}")
     app.run(host="127.0.0.1", port=port, debug=False)
