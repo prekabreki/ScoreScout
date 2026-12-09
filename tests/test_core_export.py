@@ -143,6 +143,7 @@ def test_cli_exits_nonzero_when_pdf_render_fails(tmp_path, monkeypatch):
 def test_web_export_returns_error_json_when_pdf_render_fails(tmp_path, monkeypatch):
     import export.render as render
     import app as appmod
+    import webcache
 
     monkeypatch.setattr(render, "find_musescore", lambda: "/fake/mscore")
 
@@ -154,11 +155,11 @@ def test_web_export_returns_error_json_when_pdf_render_fails(tmp_path, monkeypat
 
     path, _ = _analysis(tmp_path)
     monkeypatch.setattr(appmod, "LIBRARY_DIRS", [tmp_path])
-    monkeypatch.setattr(appmod, "_analysis_cache", {})
+    monkeypatch.setattr(webcache, "_analysis_cache", {})
     monkeypatch.setattr("config.CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr("config.EXPORT_DIR", tmp_path)
 
-    cache_id = appmod.analyze_and_cache(str(path), skip_llm=True)["cache_id"]
+    cache_id = webcache.analyze_and_cache(str(path), skip_llm=True)["cache_id"]
 
     client = appmod.app.test_client()
     resp = client.post("/export", json={
@@ -184,15 +185,16 @@ def test_front_ends_share_one_export_orchestrator():
 
 def test_web_export_route_uses_orchestrator(tmp_path, monkeypatch):
     import app as appmod
+    import webcache
 
     path, _ = _analysis(tmp_path)
     monkeypatch.setattr(appmod, "LIBRARY_DIRS", [tmp_path])
-    monkeypatch.setattr(appmod, "_analysis_cache", {})
+    monkeypatch.setattr(webcache, "_analysis_cache", {})
     # config.EXPORT_DIR/CACHE_DIR are imported inside the route, so patch config.
     monkeypatch.setattr("config.CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr("config.EXPORT_DIR", tmp_path)
 
-    cache_id = appmod.analyze_and_cache(str(path), skip_llm=True)["cache_id"]
+    cache_id = webcache.analyze_and_cache(str(path), skip_llm=True)["cache_id"]
 
     client = appmod.app.test_client()
     resp = client.post("/export", json={

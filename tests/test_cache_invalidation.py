@@ -12,11 +12,11 @@ from music21 import converter
 
 @pytest.fixture(autouse=True)
 def _isolate_cache(tmp_path, monkeypatch):
-    import app
+    import webcache
     import config
 
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path / "cache")
-    monkeypatch.setattr(app, "_analysis_cache", {})
+    monkeypatch.setattr(webcache, "_analysis_cache", {})
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     yield
 
@@ -28,22 +28,22 @@ def _score_file(directory, name="tune.musicxml"):
 
 
 def test_editing_bytes_misses(tmp_path):
-    import app
+    import webcache
 
     score_file = _score_file(tmp_path)
-    entry = app.analyze_and_cache(str(score_file), skip_llm=True)
+    entry = webcache.analyze_and_cache(str(score_file), skip_llm=True)
     assert entry["cached"] is False
-    assert app._cache_entry_for_path(str(score_file)) is not None
+    assert webcache._cache_entry_for_path(str(score_file)) is not None
 
     # Changing the bytes changes the key -> a miss (fresh analysis next time).
     score_file.write_text(
         score_file.read_text(encoding="utf-8") + "<!-- edited -->", encoding="utf-8"
     )
-    assert app._cache_entry_for_path(str(score_file)) is None
+    assert webcache._cache_entry_for_path(str(score_file)) is None
 
 
 def test_identical_bytes_share_one_entry(tmp_path):
-    import app
+    import webcache
 
     source = _score_file(tmp_path)
     a = tmp_path / "a"
@@ -53,20 +53,22 @@ def test_identical_bytes_share_one_entry(tmp_path):
     (a / "tune.musicxml").write_bytes(source.read_bytes())
     (b / "tune.musicxml").write_bytes(source.read_bytes())
 
-    first = app.analyze_and_cache(str(a / "tune.musicxml"), skip_llm=True)
+    first = webcache.analyze_and_cache(str(a / "tune.musicxml"), skip_llm=True)
     assert first["cached"] is False
 
-    second = app.analyze_and_cache(str(b / "tune.musicxml"), skip_llm=True)
+    second = webcache.analyze_and_cache(str(b / "tune.musicxml"), skip_llm=True)
     assert second["cached"] is True
     assert second["cache_id"] == first["cache_id"]
 
 
 def test_version_bump_misses(tmp_path, monkeypatch):
-    import app
+    import webcache
 
     score_file = _score_file(tmp_path)
-    app.analyze_and_cache(str(score_file), skip_llm=True)
-    assert app._cache_entry_for_path(str(score_file)) is not None
+    webcache.analyze_and_cache(str(score_file), skip_llm=True)
+    assert webcache._cache_entry_for_path(str(score_file)) is not None
 
-    monkeypatch.setattr(app, "ANALYZER_VERSION", app.ANALYZER_VERSION + 1)
-    assert app._cache_entry_for_path(str(score_file)) is None
+    monkeypatch.setattr(
+        webcache, "ANALYZER_VERSION", webcache.ANALYZER_VERSION + 1
+    )
+    assert webcache._cache_entry_for_path(str(score_file)) is None
