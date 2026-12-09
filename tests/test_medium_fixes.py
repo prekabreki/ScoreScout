@@ -1,4 +1,4 @@
-"""Regression tests for the medium-severity audit bundle (issue #16, M1-M13).
+"""Regression tests for the medium-severity audit bundle (M1-M13).
 
 Each test pins a specific correctness fix so the behavior can't silently
 regress. No network: ANTHROPIC_API_KEY is empty in CI and no LLM path runs.

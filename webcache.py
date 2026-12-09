@@ -19,14 +19,13 @@ import os
 import tempfile
 import threading
 import time
-import traceback
 from pathlib import Path
 
 from analyzer.parser import parse_score
 from llm.explain import generate_explanation
 from core.pipeline import run_analysis
 
-log = logging.getLogger("sheet_music_analyzer")
+log = logging.getLogger("scorescout")
 
 ANALYZER_VERSION = 2
 
@@ -236,11 +235,7 @@ def analyze_and_cache(path: str, skip_llm: bool, force: bool = False,
         )
         explanation = None
         if not skip_llm:
-            try:
-                explanation = generate_explanation(analysis)
-            except Exception as e:
-                log.warning("LLM explanation failed: %s", e)
-                log.debug(traceback.format_exc())
+            explanation = generate_explanation(analysis)
         entry = _cache_store(
             key, score, analysis, explanation,
             source_bytes=source_bytes, source_name=name,
@@ -251,10 +246,6 @@ def analyze_and_cache(path: str, skip_llm: bool, force: bool = False,
         entry["cached"] = True
         # Fill in a missing explanation if LLM output is now requested.
         if entry.get("explanation") is None and not skip_llm:
-            try:
-                entry["explanation"] = generate_explanation(entry["analysis"])
-                _cache_save_disk(key, entry)
-            except Exception as e:
-                log.warning("LLM explanation failed: %s", e)
-                log.debug(traceback.format_exc())
+            entry["explanation"] = generate_explanation(entry["analysis"])
+            _cache_save_disk(key, entry)
     return entry

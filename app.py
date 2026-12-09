@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sheet Music Analyzer — Web interface."""
+"""ScoreScout — Web interface."""
 
 import io
 import logging
@@ -27,13 +27,17 @@ from webcache import (
     analyze_and_cache,
 )
 
-log = logging.getLogger("sheet_music_analyzer")
+log = logging.getLogger("scorescout")
 
 
 # ── Library folders ──
-# Override with PIANO_FORMATTER_LIBRARY_DIRS (os.pathsep-separated); otherwise
+# Override with SCORESCOUT_LIBRARY_DIRS (os.pathsep-separated); the old
+# PIANO_FORMATTER_LIBRARY_DIRS name is still honoured as a fallback. Otherwise
 # fall back to a sensible per-OS default.
-_env_library_dirs = os.environ.get("PIANO_FORMATTER_LIBRARY_DIRS", "")
+_env_library_dirs = (
+    os.environ.get("SCORESCOUT_LIBRARY_DIRS")
+    or os.environ.get("PIANO_FORMATTER_LIBRARY_DIRS", "")
+)
 LIBRARY_DIRS = (
     [Path(p) for p in _env_library_dirs.split(os.pathsep) if p]
     if _env_library_dirs
@@ -287,6 +291,6 @@ if __name__ == "__main__":
     _cache_load_disk()
     port = int(os.environ.get("PORT", 5000))
     log.info("Starting web server on http://localhost:%d", port)
-    print(f"\n  Sheet Music Analyzer running at: http://localhost:{port}\n")
+    print(f"\n  ScoreScout running at: http://localhost:{port}\n")
     webbrowser.open(f"http://localhost:{port}")
     app.run(host="127.0.0.1", port=port, debug=False)

@@ -83,14 +83,7 @@ def export_pdf(score: Score, output_path: str) -> str:
     Raises :class:`MuseScoreNotFound` if MuseScore is not found and
     ``RuntimeError`` if MuseScore is present but fails to render.
     """
-    mscore = find_musescore()
-    if not mscore:
-        raise MuseScoreNotFound(
-            "MuseScore not found. Install MuseScore 4 and ensure it's on PATH.\n"
-            "The annotated .musicxml file can be exported instead and opened in MuseScore manually."
-        )
-
-    return _render_via_musescore(score, output_path, mscore)
+    return _render_score(score, output_path)
 
 
 def export_png(score: Score, output_path: str) -> str:
@@ -99,11 +92,7 @@ def export_png(score: Score, output_path: str) -> str:
     Raises :class:`MuseScoreNotFound` if MuseScore is not found and
     ``RuntimeError`` if MuseScore is present but fails to render.
     """
-    mscore = find_musescore()
-    if not mscore:
-        raise MuseScoreNotFound("MuseScore not found. Required for PNG export.")
-
-    return _render_via_musescore(score, output_path, mscore)
+    return _render_score(score, output_path)
 
 
 def _musescore_failure(result) -> RuntimeError:
@@ -122,32 +111,48 @@ def _musescore_failure(result) -> RuntimeError:
     return RuntimeError(message)
 
 
-def _render_via_musescore(score: Score, output_path: str, mscore_path: str) -> str:
-    """Write score to temp MusicXML, render via MuseScore CLI."""
+def _run_musescore(input_path: str, output_path: str) -> str:
+    """Render ``input_path`` to ``output_path`` with the MuseScore CLI.
+
+    Raises :class:`MuseScoreNotFound` if MuseScore is not installed and
+    ``RuntimeError`` if the render fails. Returns the file MuseScore actually
+    wrote (see :func:`_resolve_musescore_output`).
+    """
+    mscore = find_musescore()
+    if not mscore:
+        raise MuseScoreNotFound(
+            "MuseScore not found. Install MuseScore 4 and ensure it's on PATH.\n"
+            "The annotated .musicxml file can be exported instead and opened in MuseScore manually."
+        )
+
+    log.info("Rendering via MuseScore: %s -> %s", input_path, output_path)
+    result = subprocess.run(
+        [mscore, "-o", output_path, input_path],
+        capture_output=True, text=True, timeout=120,
+    )
+
+    if result.returncode != 0:
+        error = _musescore_failure(result)
+        log.error("%s", error)
+        raise error
+
+    produced = _resolve_musescore_output(output_path)
+    log.info("Export complete: %s (%.1f KB)", produced, os.path.getsize(produced) / 1024)
+    return produced
+
+
+def _render_score(score: Score, output_path: str) -> str:
+    """Write ``score`` to a temp MusicXML and render it via MuseScore.
+
+    Intermediates live in :func:`musescore_tempdir` and are removed on every
+    path so a Flatpak MuseScore sandbox can read them without extra access.
+    """
     tmp_dir = musescore_tempdir()
     tmp_path = str(tmp_dir / "score.musicxml")
 
     try:
         score.write("musicxml", fp=tmp_path)
-        log.info("Rendering via MuseScore: %s -> %s", tmp_path, output_path)
-
-        result = subprocess.run(
-            [mscore_path, "-o", output_path, tmp_path],
-            capture_output=True, text=True, timeout=120,
-        )
-
-        if result.returncode != 0:
-            error = _musescore_failure(result)
-            log.error("%s", error)
-            raise error
-
-        # PNG export of a multi-page score: MuseScore ignores the exact output
-        # filename and emits per-page files "<stem>-1.png", "<stem>-2.png", ...
-        # so output_path itself may not exist. Resolve to whatever was produced.
-        produced = _resolve_musescore_output(output_path)
-        log.info("Export complete: %s (%.1f KB)", produced, os.path.getsize(produced) / 1024)
-        return produced
-
+        return _run_musescore(tmp_path, output_path)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -185,10 +190,6 @@ def export_pdf_from_mscz(
     This preserves MuseScore's original layout instead of round-tripping
     through music21's MusicXML export.
     """
-    mscore = find_musescore()
-    if not mscore:
-        raise MuseScoreNotFound("MuseScore not found. Required for PDF export.")
-
     from export.mscz_inject import inject_mscz
 
     tmp_dir = musescore_tempdir()
@@ -197,21 +198,7 @@ def export_pdf_from_mscz(
     try:
         inject_mscz(mscz_path, tmp_mscz, profile_name, octaves, chord_info, key_info,
                     note_names, difficulty_info)
-
-        log.info("Rendering injected .mscz via MuseScore: %s", output_path)
-        result = subprocess.run(
-            [mscore, "-o", output_path, tmp_mscz],
-            capture_output=True, text=True, timeout=120,
-        )
-
-        if result.returncode != 0:
-            error = _musescore_failure(result)
-            log.error("%s", error)
-            raise error
-
-        log.info("Export complete: %s (%.1f KB)", output_path, os.path.getsize(output_path) / 1024)
-        return output_path
-
+        return _run_musescore(tmp_mscz, output_path)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
