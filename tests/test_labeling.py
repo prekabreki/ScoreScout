@@ -28,6 +28,13 @@ def test_both_paths_label_through_one_core():
     assert mscz_inject.select_labels is labeling.select_labels
 
 
+def test_accidental_helper_has_one_home():
+    """The out-of-key test lives in analyzer and labeling re-exports it (#23)."""
+    from analyzer.key_analysis import _is_accidental_outside_key as analyzer_fn
+
+    assert labeling._is_accidental_outside_key is analyzer_fn
+
+
 # ---------------------------------------------------------------------------
 # label_for
 # ---------------------------------------------------------------------------

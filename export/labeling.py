@@ -28,6 +28,7 @@ from music21 import key as m21key
 from music21 import pitch as m21pitch
 from music21 import stream as m21stream
 
+from analyzer.key_analysis import _is_accidental_outside_key
 from analyzer.spelling import display_name
 
 
@@ -234,29 +235,6 @@ class PartEvent:
     # ``beat`` accumulates rounding error through triplets). ``None`` (music21
     # path) falls back to ``beat``.
     onset: object = None
-
-
-def _is_accidental_outside_key(pitch_obj, key_sharps: int) -> bool:
-    """True if a pitch carries an accidental the key signature does NOT account for.
-
-    ``key_sharps`` is the signed count of sharps (>0) or flats (<0) in the key
-    signature. A pitch is "outside the key" when its sounding accidental differs
-    from whatever the key signature already applies to that letter name — e.g.
-    in G major (1 sharp) an F# is diatonic (returns False) but an F-natural or
-    G# is chromatic (returns True). Naturals on letters the signature does not
-    alter (e.g. F-natural in C major) carry no real accidental and return False.
-    """
-    acc = pitch_obj.accidental
-    if acc is None or acc.alter == 0:
-        return False
-
-    # What alteration does the key signature impose on this pitch's letter?
-    ks = m21key.KeySignature(key_sharps)
-    expected = ks.accidentalByStep(pitch_obj.step)
-    expected_alter = expected.alter if expected is not None else 0.0
-
-    # Diatonic iff the pitch's accidental matches the signature's for that step.
-    return acc.alter != expected_alter
 
 
 def _select_all(parts: list[list[PartEvent]]) -> list[PartEvent]:
