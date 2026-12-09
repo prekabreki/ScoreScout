@@ -26,7 +26,7 @@ from export.render import (
 from export.guide_pdf import render_chord_guide_pdf, render_guide_pdf, merge_pdfs
 from llm.explain import generate_explanation
 
-log = logging.getLogger("sheet_music_analyzer")
+log = logging.getLogger("scorescout")
 
 _RENDER_FORMATS = ("pdf", "png")
 
