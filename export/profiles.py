@@ -10,6 +10,7 @@ class AnnotationProfile:
     chord_symbols: bool
     difficulty_markers: bool
     include_octaves: bool = False
+    note_names: str = "english"
 
 
 PROFILES: dict[str, AnnotationProfile] = {
@@ -36,11 +37,20 @@ PROFILES: dict[str, AnnotationProfile] = {
 DEFAULT_PROFILE = "full"
 
 
-def get_profile(name: str, include_octaves: bool = False) -> AnnotationProfile:
-    """Get a profile by name, optionally overriding the octave setting."""
+def get_profile(
+    name: str,
+    include_octaves: bool = False,
+    note_names: str = "english",
+) -> AnnotationProfile:
+    """Get a profile by name, optionally overriding octave and note-name settings."""
     base = PROFILES.get(name)
     if base is None:
         raise ValueError(f"Unknown profile: {name}. Options: {list(PROFILES.keys())}")
+    changes = {}
     if include_octaves != base.include_octaves:
-        return replace(base, include_octaves=include_octaves)
+        changes["include_octaves"] = include_octaves
+    if note_names != base.note_names:
+        changes["note_names"] = note_names
+    if changes:
+        return replace(base, **changes)
     return base

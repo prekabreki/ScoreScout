@@ -89,6 +89,12 @@ def main():
         help="Include octave numbers in note labels (e.g., C4 instead of C)",
     )
     parser.add_argument(
+        "--note-names",
+        choices=["english", "icelandic"],
+        default="english",
+        help="Note-name language for exported labels (default: english)",
+    )
+    parser.add_argument(
         "--chord-guide",
         action="store_true",
         help="Append a chord reference page to the exported score",
@@ -145,6 +151,7 @@ def main():
                 out_path=str(export_path),
                 profile_name=args.annotations,
                 include_octaves=args.octaves,
+                note_names=args.note_names,
                 source_path=args.file,
                 include_chord_guide=args.chord_guide,
                 include_text_guide=args.text_guide,

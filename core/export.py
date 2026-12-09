@@ -58,6 +58,7 @@ def export_annotated(
     out_path: str,
     profile_name: str = "full",
     include_octaves: bool = False,
+    note_names: str = "english",
     source_path: str | None = None,
     include_chord_guide: bool = False,
     include_text_guide: bool = False,
@@ -82,7 +83,9 @@ def export_annotated(
     MusicXML only when MuseScore is genuinely absent; if MuseScore is present
     but the render fails, the ``RuntimeError`` propagates.
     """
-    profile = get_profile(profile_name, include_octaves=include_octaves)
+    profile = get_profile(
+        profile_name, include_octaves=include_octaves, note_names=note_names,
+    )
     title = analysis.get("metadata", {}).get("title", "Score")
 
     is_mscz = bool(source_path) and Path(source_path).suffix.lower() == ".mscz"
@@ -101,6 +104,7 @@ def export_annotated(
                     octaves=include_octaves,
                     chord_info=analysis.get("chords"),
                     key_info=analysis.get("key"),
+                    note_names=note_names,
                 )
             else:
                 annotated = _annotate(score, analysis, profile)

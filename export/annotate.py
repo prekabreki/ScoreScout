@@ -51,9 +51,14 @@ def annotate_score(
     _strip_granular_tempos(annotated)
 
     if profile.note_letters == "all":
-        _inject_full_labels(annotated, chord_info, profile.include_octaves)
+        _inject_full_labels(
+            annotated, chord_info, profile.include_octaves, profile.note_names,
+        )
     elif profile.note_letters == "guided":
-        _inject_guided_labels(annotated, key_info, chord_info, profile.include_octaves)
+        _inject_guided_labels(
+            annotated, key_info, chord_info, profile.include_octaves,
+            profile.note_names,
+        )
 
     if profile.chord_symbols and chord_info:
         _inject_guided_chord_symbols(annotated, chord_info)
@@ -173,14 +178,19 @@ def _find_free_lyric_number(note_obj) -> int:
 # Full mode: label every note
 # ---------------------------------------------------------------------------
 
-def _apply_note_labels(parts, selected, chord_info: dict | None, octaves: bool) -> int:
+def _apply_note_labels(
+    parts, selected, chord_info: dict | None, octaves: bool,
+    note_names: str = "english",
+) -> int:
     """Label each selected event through the shared ``label_for`` core.
 
     Same-onset notes on one staff are merged into a single combined label so
     the printed page has no overprint (see ``merge_same_onset_labels``).
     """
     def label_for_event(ev):
-        return label_for(ev.pitches, chord_info, ev.measure, ev.beat, octaves)
+        return label_for(
+            ev.pitches, chord_info, ev.measure, ev.beat, octaves, note_names,
+        )
 
     count = 0
     for n, label in merge_same_onset_labels(parts, selected, label_for_event):
@@ -190,11 +200,14 @@ def _apply_note_labels(parts, selected, chord_info: dict | None, octaves: bool) 
     return count
 
 
-def _inject_full_labels(score: Score, chord_info: dict | None, octaves: bool) -> None:
+def _inject_full_labels(
+    score: Score, chord_info: dict | None, octaves: bool,
+    note_names: str = "english",
+) -> None:
     """Full profile: every note gets a letter. Chords 3+ get chord name."""
     parts = [events_from_music21(p) for p in (score.parts or [score])]
     count = _apply_note_labels(
-        parts, select_labels(parts, "all"), chord_info, octaves,
+        parts, select_labels(parts, "all"), chord_info, octaves, note_names,
     )
     log.debug("Full mode: injected labels on %d notes/chords", count)
 
@@ -205,12 +218,15 @@ def _inject_full_labels(score: Score, chord_info: dict | None, octaves: bool) ->
 
 def _inject_guided_labels(
     score: Score, key_info: dict | None, chord_info: dict | None, octaves: bool,
+    note_names: str = "english",
 ) -> None:
     """Guided profile: annotate ~15-20% of notes — only the genuinely tricky ones."""
     key_sharps = key_info.get("sharps_flats_count", 0) if key_info else 0
     parts = [events_from_music21(p) for p in (score.parts or [score])]
     selected = select_labels(parts, "guided", key_sharps=key_sharps)
-    count = _apply_note_labels(parts, selected, chord_info, octaves)
+    count = _apply_note_labels(
+        parts, selected, chord_info, octaves, note_names,
+    )
 
     total = sum(1 for part in parts for ev in part if not ev.is_rest and ev.pitches)
     pct = round(count / max(total, 1) * 100, 1)

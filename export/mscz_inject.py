@@ -194,6 +194,7 @@ def inject_mscz(
     octaves: bool = False,
     chord_info: dict | None = None,
     key_info: dict | None = None,
+    note_names: str = "english",
 ) -> str:
     """Inject lyric annotations into a .mscz file.
 
@@ -205,6 +206,7 @@ def inject_mscz(
         chord_info: Chord analysis dict for chord name lookup.
         key_info: Key analysis dict; its signed sharps/flats count spells
             MuseScore MIDI ints the same way the music21 path spells notes.
+        note_names: 'english' or 'icelandic' note-name spelling.
 
     Returns:
         Path to the output .mscz file.
@@ -257,6 +259,7 @@ def inject_mscz(
         profile = get_profile(profile_name)
         total_injected = _inject_labels(
             content_staves, profile, key_sharps, chord_info, octaves, division,
+            note_names,
         )
 
         log.info("Injected %d lyric labels into %s", total_injected, Path(mscz_path).name)
@@ -425,13 +428,16 @@ def _inject_labels(
     chord_info: dict | None,
     octaves: bool,
     division: int = 480,
+    note_names: str = "english",
 ) -> int:
     """Label the selected notes/chords through the shared core, writing lyrics."""
     parts = _collect_events(content_staves, key_sharps, division)
     selected = select_labels(parts, profile, key_sharps=key_sharps)
 
     def label_for_event(ev):
-        return label_for(ev.pitches, chord_info, ev.measure, ev.beat, octaves)
+        return label_for(
+            ev.pitches, chord_info, ev.measure, ev.beat, octaves, note_names,
+        )
 
     count = 0
     for target, label in merge_same_onset_labels(parts, selected, label_for_event):
