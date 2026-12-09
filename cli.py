@@ -75,7 +75,12 @@ def main():
     )
     parser.add_argument(
         "--export", "-e",
-        help="Export annotated sheet music (.musicxml, .pdf, .png)",
+        metavar="PATH",
+        help=(
+            "Export annotated sheet music (.musicxml, .pdf, .png) to exactly PATH, "
+            "creating parent directories. A bare filename is written in the current "
+            "directory. PIANO_FORMATTER_EXPORT_DIR is not used for CLI output."
+        ),
     )
     parser.add_argument(
         "--annotations",
@@ -129,18 +134,9 @@ def main():
 
     # Export annotated sheet music if requested
     if args.export:
-        from config import EXPORT_DIR
-
-        # Append profile name to filename (e.g., "song.musicxml" -> "song_guided.musicxml")
+        # Write exactly the path the user gave; create missing parent dirs.
         export_path = Path(args.export)
-        stem = export_path.stem
-        if not stem.endswith(f"_{args.annotations}"):
-            export_path = export_path.with_stem(f"{stem}_{args.annotations}")
-
-        # If just a filename (no directory), save to the hardcoded export dir
-        if not export_path.parent.exists() or str(export_path.parent) == ".":
-            EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-            export_path = EXPORT_DIR / export_path.name
+        export_path.parent.mkdir(parents=True, exist_ok=True)
 
         ext = export_path.suffix.lower()
         fmt = "pdf" if ext == ".pdf" else "png" if ext == ".png" else "musicxml"
@@ -167,6 +163,8 @@ def main():
                 fmt, result.fmt, result.path,
             )
             sys.exit(1)
+
+        print(result.path)
 
     # Generate report
     if args.format == "json":

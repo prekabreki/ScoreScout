@@ -207,6 +207,51 @@ def test_web_export_route_uses_orchestrator(tmp_path, monkeypatch):
     assert resp.data
 
 
+def test_cli_export_writes_exact_path_and_prints_it(tmp_path, monkeypatch, capsys):
+    import cli
+
+    path, _ = _analysis(tmp_path)
+    out = tmp_path / "nested" / "out.musicxml"
+
+    monkeypatch.setattr(sys, "argv", [
+        "cli.py", str(path),
+        "--export", str(out),
+        "--no-llm",
+        "--log-file", str(tmp_path / "debug.log"),
+    ])
+
+    cli.main()
+
+    assert out.is_file()
+    assert not (out.parent / "out_full.musicxml").exists()
+    assert str(out) in capsys.readouterr().out
+
+
+def test_web_export_leaves_no_file_in_export_dir(tmp_path, monkeypatch):
+    import app as appmod
+    import webcache
+
+    path, _ = _analysis(tmp_path)
+    export_dir = tmp_path / "exports"
+    monkeypatch.setattr(appmod, "LIBRARY_DIRS", [tmp_path])
+    monkeypatch.setattr(webcache, "_analysis_cache", {})
+    monkeypatch.setattr("config.CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr("config.EXPORT_DIR", export_dir)
+
+    cache_id = appmod.analyze_and_cache(str(path), skip_llm=True)["cache_id"]
+
+    client = appmod.app.test_client()
+    resp = client.post("/export", json={
+        "cache_id": cache_id,
+        "format": "musicxml",
+        "profile": "full",
+    })
+
+    assert resp.status_code == 200
+    assert resp.data
+    assert not export_dir.exists() or not any(export_dir.iterdir())
+
+
 def test_mscz_clean_pdf_uses_mscz_render_path(tmp_path, monkeypatch):
     import core.export as core_export
 

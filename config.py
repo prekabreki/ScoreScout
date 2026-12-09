@@ -8,11 +8,15 @@ MAX_TOKENS = 4096
 
 
 def _default_export_dir() -> Path:
-    """Where annotated exports land by default.
+    """Anchor for ScoreScout's export scratch space.
 
-    Windows keeps the existing OneDrive\\Piano layout (home-relative so it
-    works for any user); other platforms default under ~/Piano. Override on
-    any OS with the PIANO_FORMATTER_EXPORT_DIR env var.
+    Annotated exports no longer land here directly: CLI exports go to the
+    exact --export path and web exports render into a per-request temp dir
+    that is deleted afterwards. This directory instead anchors the
+    ``.scorescout-tmp`` scratch dir under home (see
+    ``export.render.musescore_tempdir``), which a Flatpak MuseScore can see.
+    Windows keeps the existing OneDrive\\Piano layout; other platforms default
+    under ~/Piano. Override on any OS with the PIANO_FORMATTER_EXPORT_DIR env var.
     """
     if sys.platform == "win32":
         return Path.home() / "OneDrive" / "Piano" / "annotated"
