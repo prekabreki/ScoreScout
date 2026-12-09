@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Sheet Music Analyzer — Web interface."""
 
+import io
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -1151,14 +1153,12 @@ def export_annotated():
     title = analysis.get("metadata", {}).get("title", "annotated")
     safe_title = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip()
 
-    # On-disk filenames carry a per-request token so concurrent web requests
-    # for the same title can't clobber each other's intermediate/output files
-    # in the shared EXPORT_DIR (M5). The user-facing download name stays clean.
-    token = uuid.uuid4().hex[:8]
-    disk_stem = f"{safe_title}_{profile_name}_{token}"
-
-    from config import EXPORT_DIR
-    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    # Render into a per-request temp dir so concurrent exports can't clobber
+    # each other and nothing accumulates on disk. The bytes are read back into
+    # memory before the dir is removed and the response is streamed from there.
+    tmpdir = tempfile.mkdtemp(prefix="scorescout-export-")
+    disk_stem = f"{safe_title}_{profile_name}"
+    disk_path = os.path.join(tmpdir, f"{disk_stem}.{fmt}")
 
     # Reuse a cached explanation for the optional text guide; persist any newly
     # generated one so we never call Claude twice for the same score.
@@ -1173,7 +1173,7 @@ def export_annotated():
     try:
         result = core_export.export_annotated(
             score, analysis, fmt,
-            out_path=str(EXPORT_DIR / f"{disk_stem}.{fmt}"),
+            out_path=disk_path,
             profile_name=profile_name,
             include_octaves=include_octaves,
             source_path=source_path,
@@ -1182,15 +1182,19 @@ def export_annotated():
             explanation=explanation,
             on_explanation=_store_explanation,
         )
+        with open(result.path, "rb") as f:
+            payload = f.read()
     except ValueError as e:
         return jsonify(error=str(e)), 400
     except Exception as e:
         log.error("Export failed: %s", e)
         log.debug(traceback.format_exc())
         return jsonify(error=str(e)), 500
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
     filename = f"{safe_title}_{profile_name}.{result.fmt}"
-    return send_file(result.path, as_attachment=True, download_name=filename)
+    return send_file(io.BytesIO(payload), as_attachment=True, download_name=filename)
 
 
 if __name__ == "__main__":

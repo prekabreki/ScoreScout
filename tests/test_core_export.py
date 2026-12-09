@@ -267,3 +267,47 @@ def test_musicxml_clean_pdf_keeps_music21_path(tmp_path, monkeypatch):
     assert called.get("annotate") is True
     assert called.get("pdf") == str(out)
     assert result.fmt == "pdf"
+
+
+def test_cli_export_writes_exact_path_without_profile_suffix(tmp_path, monkeypatch, capsys):
+    import cli
+
+    path, _ = _analysis(tmp_path)
+    out = tmp_path / "nested" / "deeper" / "out.musicxml"
+
+    monkeypatch.setattr(sys, "argv", [
+        "cli.py", str(path),
+        "--export", str(out),
+        "--no-llm",
+        "--log-file", str(tmp_path / "debug.log"),
+    ])
+
+    cli.main()
+
+    assert out.is_file()
+    assert not (out.parent / "out_full.musicxml").exists()
+    assert str(out) in capsys.readouterr().out
+
+
+def test_web_export_leaves_nothing_in_export_dir(tmp_path, monkeypatch):
+    import app as appmod
+
+    path, (analysis, score) = _analysis(tmp_path)
+    export_dir = tmp_path / "export"
+    monkeypatch.setattr(appmod, "LIBRARY_DIRS", [tmp_path])
+    monkeypatch.setattr(appmod, "_analysis_cache", {})
+    monkeypatch.setattr(appmod, "_cache_id_map", {})
+    monkeypatch.setattr("config.EXPORT_DIR", export_dir)
+
+    cache_id = appmod._cache_put(score, analysis, filepath=str(path), persist=False)
+
+    client = appmod.app.test_client()
+    resp = client.post("/export", json={
+        "cache_id": cache_id,
+        "format": "musicxml",
+        "profile": "full",
+    })
+
+    assert resp.status_code == 200
+    assert resp.data
+    assert not export_dir.exists() or not any(export_dir.iterdir())
