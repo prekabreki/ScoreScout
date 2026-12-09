@@ -253,8 +253,11 @@ def _inject_guided_chord_symbols(score: Score, chord_info: dict) -> None:
             measure = top_part.measure(measure_num)
             if measure is None:
                 continue
-            beat = entry.get("beat", 1.0)
-            offset = beat - 1.0
+            # Prefer the measure offset in quarter lengths so compound meters
+            # and cut time line up; old cache entries only carry ``beat``.
+            offset = entry.get("offset")
+            if offset is None:
+                offset = entry.get("beat", 1.0) - 1.0
 
             try:
                 cs = harmony.ChordSymbol(simple)

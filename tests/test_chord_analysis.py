@@ -5,8 +5,10 @@ call may happen — even if ANTHROPIC_API_KEY is set. We enforce this by making
 client construction raise; the analysis must still complete.
 """
 
+import copy
+
 import pytest
-from music21 import chord as m21chord, stream
+from music21 import chord as m21chord, harmony, meter, note, stream
 
 import llm.chord_names as chord_names
 import llm.client as llm_client
@@ -16,6 +18,7 @@ from analyzer.chord_analysis import (
     _normalize_to_pitch_classes,
 )
 from analyzer.key_analysis import analyze_key, key_from_string
+from export.annotate import _inject_guided_chord_symbols
 
 
 def _explode(*args, **kwargs):
@@ -137,3 +140,80 @@ def test_tier1_names_against_real_bass(pitches, expected):
     result = analyze_chords(s, {"detected_key": "C major"}, use_llm=False)
 
     assert result["unique_chords"] == [expected]
+
+
+# ---------------------------------------------------------------------------
+# Guided chord symbols follow measure offset, not beat (#22)
+# ---------------------------------------------------------------------------
+
+def _change_on_beat_two(ts, rest_ql, chord_ql):
+    """Two measures: a full C chord, then a rest and a G chord on beat 2.
+
+    The G chord is the first event of measure 2, so the guided injector (one
+    symbol per measure) will place it at its own offset — the case #22 fixes.
+    """
+    measure_ql = float(meter.TimeSignature(ts).barDuration.quarterLength)
+    s = stream.Score()
+    part = stream.Part()
+    part.append(meter.TimeSignature(ts))
+
+    m1 = stream.Measure(number=1)
+    m1.append(m21chord.Chord(["C4", "E4", "G4"], quarterLength=measure_ql))
+    m2 = stream.Measure(number=2)
+    m2.append(note.Rest(quarterLength=rest_ql))
+    m2.append(m21chord.Chord(["G3", "B3", "D4"], quarterLength=chord_ql))
+    part.append(m1)
+    part.append(m2)
+
+    s.insert(0, part)
+    return s
+
+
+def _chord_symbol_offsets(score):
+    offsets = {}
+    for m in score.parts[0].getElementsByClass(stream.Measure):
+        for cs in m.getElementsByClass(harmony.ChordSymbol):
+            offsets[m.number] = float(cs.getOffsetBySite(m))
+    return offsets
+
+
+@pytest.mark.parametrize(
+    "ts, rest_ql, chord_ql, expected_offset",
+    [
+        ("6/8", 1.5, 1.5, 1.5),   # beat 2 is a dotted quarter == 1.5 ql
+        ("2/2", 2.0, 2.0, 2.0),   # beat 2 is a half == 2.0 ql
+        ("4/4", 1.0, 3.0, 1.0),   # beat 2 is a quarter == 1.0 ql (unchanged)
+    ],
+)
+def test_guided_chord_symbol_uses_measure_offset(ts, rest_ql, chord_ql, expected_offset):
+    score = _change_on_beat_two(ts, rest_ql, chord_ql)
+    result = analyze_chords(score, {"detected_key": "C major"}, use_llm=False)
+
+    # Analysis records the measure offset in quarter lengths, not just beat.
+    m2_entry = next(e for e in result["chord_progression_full"] if e["measure"] == 2)
+    assert m2_entry["beat"] == 2.0
+    assert m2_entry["offset"] == expected_offset
+
+    annotated = copy.deepcopy(score)
+    _inject_guided_chord_symbols(annotated, result)
+
+    assert _chord_symbol_offsets(annotated)[2] == expected_offset
+
+
+def test_guided_chord_symbol_falls_back_to_beat_offset_for_old_entries():
+    """Entries cached before #22 carry no ``offset``; use ``beat - 1.0``."""
+    s = stream.Score()
+    part = stream.Part()
+    part.append(meter.TimeSignature("4/4"))
+    m = stream.Measure(number=1)
+    m.append(note.Rest(quarterLength=1.0))
+    m.append(m21chord.Chord(["G3", "B3", "D4"], quarterLength=3.0))
+    part.append(m)
+    s.insert(0, part)
+
+    chord_info = {"chord_progression_full": [
+        {"measure": 1, "beat": 2.0, "name": "G"},
+    ]}
+    _inject_guided_chord_symbols(s, chord_info)
+
+    assert _chord_symbol_offsets(s)[1] == 1.0

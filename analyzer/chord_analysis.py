@@ -3,7 +3,7 @@
 import logging
 from collections import Counter
 
-from music21.stream import Score
+from music21.stream import Measure, Score
 from music21 import chord as m21chord, harmony, pitch as m21pitch, roman
 
 from analyzer.chord_shapes import lookup_chord, format_chord_symbol
@@ -187,11 +187,21 @@ def analyze_chords(
             chord_names.append(name)
             roman_numerals.append(rn_fig)
 
+        # Offset within the measure (quarter lengths), unlike ``beat`` whose
+        # unit is the notated beat. Consumers that insert by quarter offset
+        # need this so compound meters and cut time line up (see #22).
+        measure_obj = ch.getContextByClass(Measure)
+        if measure_obj is not None:
+            measure_offset = float(ch.getOffsetBySite(measure_obj))
+        else:
+            measure_offset = float(ch.offset)
+
         chord_progression.append({
             "name": name if identified else None,
             "pitch_label": pitch_label,
             "measure": ch.measureNumber,
             "beat": float(ch.beat) if ch.beat else 1.0,
+            "offset": measure_offset,
             "pitches": [str(p) for p in ch.pitches],
         })
 
