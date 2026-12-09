@@ -38,7 +38,7 @@ log = logging.getLogger("sheet_music_analyzer")
 # On disk (.cache/): <key>.json (analysis + explanation) plus <key>.source<ext>
 # (a copy of the source score) so an upload can still be re-exported after its
 # temporary file is deleted.
-ANALYZER_VERSION = 1
+ANALYZER_VERSION = 2
 
 _analysis_cache: dict[str, dict] = {}
 # Flask's dev server is threaded by default, so "Analyze All" can interleave

@@ -62,6 +62,27 @@ SKILL_HAND_SPAN_THRESHOLD = 4
 SKILL_JUMP_THRESHOLD = 3
 SKILL_CHORD_SIZE_THRESHOLD = 4
 
+# --- Per-window difficulty markers ----------------------------------------
+# Difficulty is scanned in fixed-size windows over every part (both hands) so
+# the export layer can place markers without re-scoring anything itself. This
+# is separate from the whole-piece component scores above.
+DIFFICULTY_WINDOW_MEASURES = 4
+# A chord whose outer notes span more than this many semitones is "wide".
+WIDE_SPAN_SEMITONES = 12
+WIDE_SPAN_BUMP = 2
+# Every non-zero accidental in a measure adds this much. This is the raw
+# written-accidental count the marker heuristic has always used; the
+# whole-piece accidentals component above is key-aware and unchanged.
+SECTION_ACCIDENTAL_BUMP = 0.5
+# A measure with more than this many notes counts as dense.
+DENSE_NOTES_PER_MEASURE = 12
+DENSE_NOTES_BUMP = 2
+# Window-average cutoffs for the two marker labels.
+MARKER_HARD_THRESHOLD = 4
+MARKER_MODERATE_THRESHOLD = 2
+MARKER_HARD_LABEL = "!! Hard"
+MARKER_MODERATE_LABEL = "> Moderate"
+
 
 def analyze_difficulty(score: Score, rhythm_info: dict, stats_info: dict, key_info: dict) -> dict:
     """Score difficulty on a 1-10 scale using multiple heuristics."""
@@ -189,7 +210,52 @@ def analyze_difficulty(score: Score, rhythm_info: dict, stats_info: dict, key_in
         "component_scores": scores,
         "max_hand_span_semitones": max_span_semitones,
         "skills_required": skills,
+        "section_scores": analyze_section_difficulty(score),
     }
+
+
+def analyze_section_difficulty(score: Score) -> list[dict]:
+    """Score difficulty per fixed-size measure window over every part.
+
+    Unlike the whole-piece component scores, this considers all parts (both
+    hands), so a difficult left hand is flagged even when the right hand is
+    easy. Returns ``{"start_measure", "end_measure", "score"}`` entries in
+    measure order; an empty list when the score has no explicit measures.
+    """
+    measures_by_number: dict[int, list] = {}
+    for part in score.parts:
+        for measure in part.getElementsByClass("Measure"):
+            measures_by_number.setdefault(measure.number, []).append(measure)
+
+    numbers = sorted(measures_by_number)
+    sections: list[dict] = []
+    for i in range(0, len(numbers), DIFFICULTY_WINDOW_MEASURES):
+        window_numbers = numbers[i:i + DIFFICULTY_WINDOW_MEASURES]
+        local_score = 0.0
+        for number in window_numbers:
+            for measure in measures_by_number[number]:
+                local_score += _measure_difficulty(measure)
+        sections.append({
+            "start_measure": window_numbers[0],
+            "end_measure": window_numbers[-1],
+            "score": local_score / max(len(window_numbers), 1),
+        })
+    return sections
+
+
+def _measure_difficulty(measure) -> float:
+    """Raw difficulty contribution of a single measure (all voices)."""
+    score = 0.0
+    for n in measure.recurse().notes:
+        if n.isChord and len(n.pitches) >= 2:
+            pitches = sorted(n.pitches, key=lambda p: p.midi)
+            if pitches[-1].midi - pitches[0].midi > WIDE_SPAN_SEMITONES:
+                score += WIDE_SPAN_BUMP
+        if n.isNote and n.pitch.accidental and n.pitch.accidental.alter != 0:
+            score += SECTION_ACCIDENTAL_BUMP
+    if len(list(measure.recurse().notes)) > DENSE_NOTES_PER_MEASURE:
+        score += DENSE_NOTES_BUMP
+    return score
 
 
 def _semitones_to_interval(semitones: int) -> str:
