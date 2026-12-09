@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sheet Music Analyzer — Web interface."""
 
+import hashlib
 import json
 import logging
 import os
@@ -27,16 +28,246 @@ from core import export as core_export
 log = logging.getLogger("sheet_music_analyzer")
 
 # ── Analysis cache (in-memory + disk persistence) ──
-# In-memory: keyed by resolved file path.
-#   Stores score (music21, not persisted), analysis dict, explanation, cache_id.
-# On disk (.cache/): one JSON per file containing analysis + explanation.
-#   Score is re-parsed on demand from the original file.
+# A cache key is the SHA-256 of the source file's bytes combined with
+# ANALYZER_VERSION. Content addressing means identical scores share one entry
+# regardless of folder, and bumping ANALYZER_VERSION invalidates everything.
+# The same key doubles as the ``cache_id`` the web page uses for exports.
+#
+# In-memory: key -> entry (score, analysis, explanation, cache_id, timestamp,
+# source_path, source_name).
+# On disk (.cache/): <key>.json (analysis + explanation) plus <key>.source<ext>
+# (a copy of the source score) so an upload can still be re-exported after its
+# temporary file is deleted.
+ANALYZER_VERSION = 1
+
 _analysis_cache: dict[str, dict] = {}
-_cache_id_map: dict[str, str] = {}  # cache_id (UUID) -> file_path key
 # Flask's dev server is threaded by default, so "Analyze All" can interleave
-# with a manual analyze/export. Guard every multi-step mutation of the two
-# cache dicts so they can't be left inconsistent (audit L14).
+# with a manual analyze/export. Guard mutations of the cache dict.
 _cache_lock = threading.RLock()
+
+
+def _is_cache_key(key: str) -> bool:
+    """True if ``key`` looks like one of our 64-char hex content keys."""
+    return len(key) == 64 and all(c in "0123456789abcdef" for c in key)
+
+
+def _cache_key_from_bytes(source_bytes: bytes) -> str:
+    """Return the content+version cache key for the given source bytes."""
+    h = hashlib.sha256()
+    h.update(str(ANALYZER_VERSION).encode("utf-8"))
+    h.update(source_bytes)
+    return h.hexdigest()
+
+
+def _cache_key(filepath: str) -> str:
+    """Return the content+version cache key for a file on disk."""
+    with open(filepath, "rb") as f:
+        return _cache_key_from_bytes(f.read())
+
+
+def _disk_json_path(key: str) -> Path:
+    from config import CACHE_DIR
+    return CACHE_DIR / f"{key}.json"
+
+
+def _disk_source_path(key: str, suffix: str) -> Path:
+    from config import CACHE_DIR
+    return CACHE_DIR / f"{key}.source{(suffix or '').lower()}"
+
+
+def _atomic_write(path: Path, data: bytes):
+    """Write ``data`` to ``path`` atomically (temp file + os.replace)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _cache_save_disk(key: str, entry: dict):
+    """Persist analysis + explanation to disk (skip score — not serializable)."""
+    try:
+        source_path = entry.get("source_path")
+        disk_data = {
+            "analyzer_version": ANALYZER_VERSION,
+            "analysis": entry["analysis"],
+            "explanation": entry.get("explanation"),
+            "cache_id": key,
+            "timestamp": entry.get("timestamp", 0),
+            "source_name": entry.get("source_name"),
+            "source_filename": Path(source_path).name if source_path else None,
+        }
+        payload = json.dumps(disk_data, default=str, ensure_ascii=False).encode("utf-8")
+        _atomic_write(_disk_json_path(key), payload)
+        log.debug("Cache saved to disk: %s.json", key)
+    except Exception as e:
+        log.warning("Failed to save cache to disk: %s", e)
+
+
+def _cache_store(key: str, score, analysis, explanation, source_bytes: bytes,
+                 source_name: str, suffix: str) -> dict:
+    """Store an analysis in memory + on disk (JSON plus a source-score copy)."""
+    source_path = _disk_source_path(key, suffix)
+    entry = {
+        "score": score,
+        "analysis": analysis,
+        "explanation": explanation,
+        "cache_id": key,
+        "timestamp": time.time(),
+        "source_path": str(source_path),
+        "source_name": source_name,
+    }
+    try:
+        _atomic_write(source_path, source_bytes)
+    except Exception as e:
+        log.warning("Failed to store source copy: %s", e)
+        entry["source_path"] = None
+
+    with _cache_lock:
+        _analysis_cache[key] = entry
+    _cache_save_disk(key, entry)
+    log.debug("Cached analysis as %s (key=%s, %d entries)",
+              key[:12], key, len(_analysis_cache))
+    return entry
+
+
+def _cache_get_entry(key: str) -> dict | None:
+    """Return the cache entry for ``key`` (memory, else lazily from disk)."""
+    if not _is_cache_key(key):
+        return None
+    with _cache_lock:
+        entry = _analysis_cache.get(key)
+    if entry is not None:
+        return entry
+
+    path = _disk_json_path(key)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except Exception as e:
+        log.warning("Failed to load cache file %s: %s", path.name, e)
+        return None
+    if data.get("analyzer_version") != ANALYZER_VERSION:
+        return None
+
+    source_filename = data.get("source_filename")
+    entry = {
+        "score": None,  # lazy — re-parsed from the cached source copy when needed
+        "analysis": data["analysis"],
+        "explanation": data.get("explanation"),
+        "cache_id": key,
+        "timestamp": data.get("timestamp", 0),
+        "source_path": str(path.parent / source_filename) if source_filename else None,
+        "source_name": data.get("source_name"),
+    }
+    with _cache_lock:
+        _analysis_cache[key] = entry
+    return entry
+
+
+def _cache_load_disk():
+    """Load current-format cached analyses from disk on startup.
+
+    Anything from the old path-keyed format (or another analyzer version) is
+    ignored and removed rather than crashing the load.
+    """
+    from config import CACHE_DIR
+    if not CACHE_DIR.is_dir():
+        return
+    count = 0
+    for f in CACHE_DIR.glob("*.json"):
+        if not _is_cache_key(f.stem):
+            log.debug("Removing legacy cache file: %s", f.name)
+            f.unlink(missing_ok=True)
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            if data.get("analyzer_version") != ANALYZER_VERSION:
+                log.debug("Removing cache from another analyzer version: %s", f.name)
+                f.unlink(missing_ok=True)
+                continue
+        except Exception as e:
+            log.warning("Failed to load cache file %s: %s", f.name, e)
+            continue
+        if _cache_get_entry(f.stem) is not None:
+            count += 1
+    if count:
+        log.info("Loaded %d cached analyses from disk", count)
+
+
+def _cache_entry_for_path(filepath: str) -> dict | None:
+    """Return the cache entry for a source file, keyed by its current bytes."""
+    try:
+        return _cache_get_entry(_cache_key(filepath))
+    except OSError:
+        return None
+
+
+def _entry_score(entry: dict):
+    """Ensure the entry has a parsed score. Returns None if parsing fails."""
+    if entry.get("score") is not None:
+        return entry["score"]
+    source = entry.get("source_path")
+    if source and Path(source).is_file():
+        try:
+            log.info("Re-parsing score for export: %s", Path(source).name)
+            entry["score"] = parse_score(source)
+        except Exception as e:
+            log.error("Failed to re-parse score: %s", e)
+    return entry.get("score")
+
+
+def analyze_and_cache(path: str, skip_llm: bool, force: bool = False,
+                      original_name: str | None = None) -> dict:
+    """Analyze a source file (or reuse its content-addressed cache entry).
+
+    Returns the cache entry. ``entry["cached"]`` reports whether this call hit
+    the cache. Set ``force=True`` to ignore any existing entry and re-analyze.
+    """
+    with open(path, "rb") as f:
+        source_bytes = f.read()
+    key = _cache_key_from_bytes(source_bytes)
+    name = original_name or Path(path).name
+
+    entry = None if force else _cache_get_entry(key)
+    if entry is None:
+        analysis, score = run_analysis(
+            path, use_llm=not skip_llm, title_fallback=name,
+        )
+        explanation = None
+        if not skip_llm:
+            try:
+                explanation = generate_explanation(analysis)
+            except Exception as e:
+                log.warning("LLM explanation failed: %s", e)
+                log.debug(traceback.format_exc())
+        entry = _cache_store(
+            key, score, analysis, explanation,
+            source_bytes=source_bytes, source_name=name,
+            suffix=Path(name).suffix,
+        )
+        entry["cached"] = False
+    else:
+        entry["cached"] = True
+        # Fill in a missing explanation if LLM output is now requested.
+        if entry.get("explanation") is None and not skip_llm:
+            try:
+                entry["explanation"] = generate_explanation(entry["analysis"])
+                _cache_save_disk(key, entry)
+            except Exception as e:
+                log.warning("LLM explanation failed: %s", e)
+                log.debug(traceback.format_exc())
+    return entry
 
 
 def _path_within(resolved: Path, lib: Path) -> bool:
@@ -50,202 +281,6 @@ def _path_within(resolved: Path, lib: Path) -> bool:
     except ValueError:
         return False
 
-
-def _cache_key_for_path(filepath: str) -> str:
-    """Normalize a file path into a stable, machine-independent cache key.
-
-    Returns a path relative to the matched LIBRARY_DIR so the key is identical
-    across machines that sync the same files to different absolute locations.
-    Falls back to the full resolved path for files outside any library dir.
-    """
-    resolved = Path(filepath).resolve()
-    for lib_dir in LIBRARY_DIRS:
-        try:
-            return str(resolved.relative_to(lib_dir.resolve()))
-        except ValueError:
-            continue
-    return str(resolved)
-
-
-def _resolve_cache_key(key: str) -> "Path | None":
-    """Resolve a cache key (relative or absolute) to an existing file on this machine."""
-    p = Path(key)
-    if p.is_absolute():
-        return p if p.is_file() else None
-    for lib_dir in LIBRARY_DIRS:
-        candidate = lib_dir.resolve() / p
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def _source_signature(filepath: str | None) -> tuple[float, int] | None:
-    """Return (mtime, size) of the source file, or None if unavailable.
-
-    Stored on each cache entry so cached analysis is invalidated when the
-    underlying score file changes on disk (audit M14).
-    """
-    if not filepath:
-        return None
-    try:
-        st = Path(filepath).stat()
-        return (st.st_mtime, st.st_size)
-    except OSError:
-        return None
-
-
-def _disk_cache_path(key: str) -> Path:
-    """Return the JSON file path for a cache key."""
-    import hashlib
-    from config import CACHE_DIR
-    h = hashlib.md5(key.encode()).hexdigest()[:12]
-    return CACHE_DIR / f"{h}.json"
-
-
-def _cache_save_disk(key: str, entry: dict):
-    """Persist analysis + explanation to disk (skip score — not serializable)."""
-    from config import CACHE_DIR
-    try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        disk_data = {
-            "filepath": key,
-            "analysis": entry["analysis"],
-            "explanation": entry.get("explanation"),
-            "cache_id": entry["cache_id"],
-            "timestamp": entry["timestamp"],
-            "source_sig": entry.get("source_sig"),
-        }
-        path = _disk_cache_path(key)
-        path.write_text(json.dumps(disk_data, default=str, ensure_ascii=False), encoding="utf-8")
-        log.debug("Cache saved to disk: %s", path.name)
-    except Exception as e:
-        log.warning("Failed to save cache to disk: %s", e)
-
-
-def _cache_load_disk():
-    """Load all cached analyses from disk on startup."""
-    from config import CACHE_DIR
-    if not CACHE_DIR.is_dir():
-        return
-    count = 0
-    for f in CACHE_DIR.glob("*.json"):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            stored_path = data["filepath"]
-            # Only load if the original file still exists (resolve relative keys across machines)
-            if _resolve_cache_key(stored_path) is None:
-                log.debug("Cache stale (file gone): %s", stored_path)
-                f.unlink(missing_ok=True)
-                continue
-            # Normalise to a relative key so it matches _cache_key_for_path lookups,
-            # even if the JSON was written with an old absolute path.
-            key = _cache_key_for_path(stored_path)
-            cache_id = data.get("cache_id", str(uuid.uuid4()))
-            with _cache_lock:
-                _analysis_cache[key] = {
-                    "score": None,  # lazy — re-parsed when needed
-                    "analysis": data["analysis"],
-                    "explanation": data.get("explanation"),
-                    "cache_id": cache_id,
-                    "key": key,
-                    "timestamp": data.get("timestamp", 0),
-                    "source_sig": data.get("source_sig"),
-                }
-                _cache_id_map[cache_id] = key
-            count += 1
-        except Exception as e:
-            log.warning("Failed to load cache file %s: %s", f.name, e)
-    if count:
-        log.info("Loaded %d cached analyses from disk", count)
-
-
-def _cache_ensure_score(entry: dict) -> bool:
-    """Ensure the entry has a parsed score. Returns False if parsing fails."""
-    if entry["score"] is not None:
-        return True
-    # The entry stores its own cache key, so no reverse-lookup is needed.
-    filepath = entry.get("key")
-    resolved_path = _resolve_cache_key(filepath) if filepath else None
-    if resolved_path is None:
-        return False
-    try:
-        log.info("Re-parsing score for export: %s", resolved_path.name)
-        entry["score"] = parse_score(str(resolved_path))
-        return True
-    except Exception as e:
-        log.error("Failed to re-parse score: %s", e)
-        return False
-
-
-def _cache_put(score, analysis, explanation=None, filepath: str | None = None,
-               persist: bool = True) -> str:
-    """Store analysis in cache (memory + always; disk only when persist).
-
-    Set ``persist=False`` for sources whose key can never be re-resolved on this
-    machine — e.g. an uploaded file whose temp copy is deleted right after the
-    request (M3). Writing a disk entry for those leaves a permanent stale record
-    that can never be re-parsed for export, so we keep them in-memory only.
-    """
-    cache_id = str(uuid.uuid4())
-    key = _cache_key_for_path(filepath) if filepath else cache_id
-
-    entry = {
-        "score": score,
-        "analysis": analysis,
-        "explanation": explanation,
-        "cache_id": cache_id,
-        "key": key,
-        "timestamp": time.time(),
-        "source_sig": _source_signature(filepath),
-    }
-    with _cache_lock:
-        _analysis_cache[key] = entry
-        _cache_id_map[cache_id] = key
-    log.debug("Cached analysis as %s (key=%s, %d entries)", cache_id, key, len(_analysis_cache))
-
-    # Persist to disk only for re-resolvable file-path-keyed entries.
-    if filepath and persist:
-        _cache_save_disk(key, entry)
-
-    return cache_id
-
-
-def _cache_get(cache_id: str):
-    """Retrieve (score, analysis) by cache_id. Returns None if not found."""
-    key = _cache_id_map.get(cache_id, cache_id)
-    entry = _analysis_cache.get(key)
-    if entry is None:
-        return None
-    # Ensure score is loaded for export
-    if not _cache_ensure_score(entry):
-        return None
-    return entry["score"], entry["analysis"]
-
-
-def _cache_get_full(filepath: str) -> dict | None:
-    """Retrieve full cache entry by file path. Returns None if not cached.
-
-    Invalidates (and evicts) the entry if the source file's mtime/size no longer
-    match what was recorded at analysis time, so editing a score re-analyzes it
-    instead of returning stale results (audit M14).
-    """
-    key = _cache_key_for_path(filepath)
-    entry = _analysis_cache.get(key)
-    if entry is None:
-        return None
-    stored_sig = entry.get("source_sig")
-    current_sig = _source_signature(filepath)
-    # JSON round-trips tuples to lists, so compare element-wise.
-    if stored_sig is not None and current_sig is not None and list(stored_sig) != list(current_sig):
-        log.info("Cache invalidated (source changed): %s", key)
-        with _cache_lock:
-            _analysis_cache.pop(key, None)
-            cid = entry.get("cache_id")
-            if cid:
-                _cache_id_map.pop(cid, None)
-        _disk_cache_path(key).unlink(missing_ok=True)
-        return None
-    return entry
 
 # ── Library folders ──
 # Override with PIANO_FORMATTER_LIBRARY_DIRS (os.pathsep-separated); otherwise
@@ -297,7 +332,7 @@ def scan_library() -> list[dict]:
             continue
         for f in sorted(folder.iterdir()):
             if f.suffix.lower() in SUPPORTED_EXTENSIONS:
-                cached = _cache_get_full(str(f)) is not None
+                cached = _cache_entry_for_path(str(f)) is not None
                 files.append({
                     "name": f.stem,
                     "ext": f.suffix.lower(),
@@ -927,71 +962,6 @@ function escAttr(s) { return s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').repl
 </html>"""
 
 
-def _run_analysis_pipeline(filepath: str, original_name: str, skip_llm: bool,
-                           force: bool = False, persist: bool = True):
-    """Full pipeline: analyze -> cache -> optional LLM -> render HTML.
-
-    If the file was previously analyzed, returns cached results instantly.
-    Set force=True to discard cache and re-analyze from scratch.
-    Set persist=False for transient sources (uploads) so no stale disk-cache
-    entry is written for a path that won't exist after the request (M3).
-    """
-    if force:
-        key = _cache_key_for_path(filepath)
-        with _cache_lock:
-            old = _analysis_cache.pop(key, None)
-            if old:
-                old_id = old.get("cache_id")
-                if old_id:
-                    _cache_id_map.pop(old_id, None)
-        if old:
-            disk = _disk_cache_path(key)
-            disk.unlink(missing_ok=True)
-            log.info("Cleared cache for %s (force re-analysis)", original_name)
-
-    # Check cache first
-    cached = _cache_get_full(filepath)
-    if cached is not None:
-        log.info("Cache hit for %s — skipping re-analysis", original_name)
-        analysis = cached["analysis"]
-        explanation = cached["explanation"]
-        cache_id = cached["cache_id"]
-
-        # If we have no explanation yet and LLM is requested, generate it now
-        if explanation is None and not skip_llm:
-            try:
-                explanation = generate_explanation(analysis)
-                cached["explanation"] = explanation
-                # Persist updated explanation to disk
-                key = _cache_key_for_path(filepath)
-                _cache_save_disk(key, cached)
-            except Exception as e:
-                log.warning("LLM explanation failed: %s", e)
-                log.debug(traceback.format_exc())
-
-        export_formats = get_available_formats()
-        return render_html(analysis, explanation, cache_id=cache_id, export_formats=export_formats)
-
-    # Cache miss — run full analysis
-    analysis, score = run_analysis(
-        filepath, use_llm=not skip_llm, title_fallback=original_name,
-    )
-
-    explanation = None
-    if not skip_llm:
-        try:
-            explanation = generate_explanation(analysis)
-        except Exception as e:
-            log.warning("LLM explanation failed: %s", e)
-            log.debug(traceback.format_exc())
-
-    cache_id = _cache_put(score, analysis, explanation=explanation, filepath=filepath,
-                          persist=persist)
-
-    export_formats = get_available_formats()
-    return render_html(analysis, explanation, cache_id=cache_id, export_formats=export_formats)
-
-
 @app.route("/library", methods=["GET"])
 def library_json():
     """Return fresh library file list as JSON."""
@@ -1030,7 +1000,13 @@ def analyze_library():
 
     try:
         log.info("Analyzing library file: %s%s", filepath, " (force)" if force else "")
-        html = _run_analysis_pipeline(str(resolved), resolved.name, skip_llm, force=force)
+        entry = analyze_and_cache(
+            str(resolved), skip_llm, force=force, original_name=resolved.name,
+        )
+        html = render_html(
+            entry["analysis"], entry.get("explanation"),
+            cache_id=entry["cache_id"], export_formats=get_available_formats(),
+        )
         return html, 200, {"Content-Type": "text/html; charset=utf-8"}
     except Exception as e:
         log.error("Analysis failed: %s", e)
@@ -1054,25 +1030,15 @@ def analyze_batch_one():
     if not resolved.is_file():
         return jsonify(error="File not found"), 404
 
-    # Skip if already cached
-    if _cache_get_full(str(resolved)) is not None:
-        return jsonify(status="cached")
-
     try:
         log.info("Batch analyzing: %s", resolved.name)
-        analysis, score = run_analysis(
-            str(resolved), use_llm=not skip_llm, title_fallback=resolved.name,
+        entry = analyze_and_cache(
+            str(resolved), skip_llm, original_name=resolved.name,
         )
-
-        explanation = None
-        if not skip_llm:
-            try:
-                explanation = generate_explanation(analysis)
-            except Exception as e:
-                log.warning("LLM explanation failed: %s", e)
-
-        _cache_put(score, analysis, explanation=explanation, filepath=str(resolved))
-        return jsonify(status="ok", title=analysis.get("metadata", {}).get("title", ""))
+        if entry.get("cached"):
+            return jsonify(status="cached")
+        title = entry["analysis"].get("metadata", {}).get("title", "")
+        return jsonify(status="ok", title=title)
     except Exception as e:
         log.error("Batch analysis failed for %s: %s", resolved.name, e)
         return jsonify(error=str(e)), 500
@@ -1101,9 +1067,13 @@ def analyze_upload():
         uploaded.save(tmp)
         tmp.close()
         log.info("Uploaded file saved to %s (%s)", tmp.name, uploaded.filename)
-        # persist=False: the temp file is unlinked in `finally`, so a disk-cache
-        # entry keyed on it could never be re-resolved for export (M3).
-        html = _run_analysis_pipeline(tmp.name, uploaded.filename, skip_llm, persist=False)
+        entry = analyze_and_cache(
+            tmp.name, skip_llm, original_name=uploaded.filename,
+        )
+        html = render_html(
+            entry["analysis"], entry.get("explanation"),
+            cache_id=entry["cache_id"], export_formats=get_available_formats(),
+        )
         return html, 200, {"Content-Type": "text/html; charset=utf-8"}
     except Exception as e:
         log.error("Analysis failed: %s", e)
@@ -1127,25 +1097,24 @@ def export_annotated():
     include_chord_guide = data.get("chord_guide", False)
     include_text_guide = data.get("text_guide", False)
 
-    cached = _cache_get(cache_id)
-    if cached is None:
+    entry = _cache_get_entry(cache_id)
+    score = _entry_score(entry) if entry is not None else None
+    if entry is None or score is None:
         return jsonify(error="Analysis expired or not found. Please re-analyze the file."), 404
 
-    score, analysis = cached
+    analysis = entry["analysis"]
 
-    # Resolve original file path for mscz lookup.
-    # The cache key is a library-relative path (or absolute for files outside any
-    # library dir), NOT a usable filesystem path — resolve it to an absolute,
-    # existing file before using it as a source path. May be None if the source
-    # no longer exists on this machine (e.g. a deleted upload temp file).
-    cache_key = _cache_id_map.get(cache_id, cache_id)
-    resolved_source = _resolve_cache_key(cache_key)
-    source_path = str(resolved_source) if resolved_source else None
+    # The cache keeps a copy of the source score alongside its JSON so exports
+    # (including uploads, whose temp file is gone) can still use the original
+    # .mscz render path. May be None if the cached copy is missing.
+    source_path = entry.get("source_path")
+    if source_path is not None and not Path(source_path).is_file():
+        source_path = None
 
-    if source_path is None and _is_mscz_source(cache_key):
+    if source_path is None and _is_mscz_source(entry.get("source_name") or ""):
         log.warning(
-            "Original .mscz source for cache key %r not found on this machine - "
-            "falling back to music21 export path", cache_key,
+            "Original .mscz source for cache key %r not found - "
+            "falling back to music21 export path", cache_id,
         )
 
     title = analysis.get("metadata", {}).get("title", "annotated")
@@ -1162,13 +1131,11 @@ def export_annotated():
 
     # Reuse a cached explanation for the optional text guide; persist any newly
     # generated one so we never call Claude twice for the same score.
-    cache_entry = _analysis_cache.get(cache_key)
-    explanation = cache_entry.get("explanation") if cache_entry else None
+    explanation = entry.get("explanation")
 
     def _store_explanation(text: str):
-        if cache_entry is not None:
-            cache_entry["explanation"] = text
-            _cache_save_disk(cache_key, cache_entry)
+        entry["explanation"] = text
+        _cache_save_disk(cache_id, entry)
 
     try:
         result = core_export.export_annotated(
