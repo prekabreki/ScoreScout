@@ -28,6 +28,12 @@ from music21 import key as m21key
 from music21 import pitch as m21pitch
 from music21 import stream as m21stream
 
+from analyzer.difficulty import (
+    MARKER_HARD_LABEL,
+    MARKER_HARD_THRESHOLD,
+    MARKER_MODERATE_LABEL,
+    MARKER_MODERATE_THRESHOLD,
+)
 from analyzer.key_analysis import _is_accidental_outside_key
 from analyzer.spelling import display_name
 
@@ -439,6 +445,76 @@ def _event_voice_key(note):
     if voice_id is not None and str(voice_id) != "":
         return ("id", str(voice_id))
     return ("object", id(voice))
+
+
+def select_chord_symbols(chord_info: dict | None) -> list[dict]:
+    """Shared "which chord symbols" selection for both export paths.
+
+    One symbol per measure, only on a change from the previous symbol, using
+    simplified names (inversions stripped). Each entry carries the measure
+    number and the quarter-length ``offset`` to place the symbol at — falling
+    back to ``beat - 1.0`` only when ``offset`` is absent, for cache entries
+    written before #22. The music21 writer turns each entry into a
+    ``harmony.ChordSymbol`` and the .mscz writer into a ``<Harmony>``; only
+    that writer differs, never this selection.
+    """
+    progression = (chord_info or {}).get("chord_progression_full", [])
+    selected: list[dict] = []
+    prev_symbol = None
+    last_measure = None
+
+    for entry in progression:
+        name = entry.get("name")
+        if not name:
+            continue
+
+        simple = _simplify_chord_name(name)
+        measure_num = entry.get("measure")
+
+        if simple == prev_symbol:
+            continue
+        if measure_num == last_measure:
+            continue
+
+        offset = entry.get("offset")
+        if offset is None:
+            offset = entry.get("beat", 1.0) - 1.0
+
+        selected.append({"name": simple, "measure": measure_num, "offset": offset})
+        prev_symbol = simple
+        last_measure = measure_num
+
+    return selected
+
+
+def select_difficulty_markers(difficulty_info: dict | None) -> list[dict]:
+    """Shared "which measures to mark" selection for both export paths.
+
+    Turns the analyzer's per-window ``section_scores`` into ``(measure, label)``
+    markers — one per flagged window start, hard before moderate — so the
+    music21 writer and the .mscz writer agree on both text and placement.
+    """
+    sections = (difficulty_info or {}).get("section_scores") or []
+    markers: list[dict] = []
+    marked: set = set()
+
+    for section in sections:
+        avg = section.get("score", 0)
+        if avg >= MARKER_HARD_THRESHOLD:
+            label = MARKER_HARD_LABEL
+        elif avg >= MARKER_MODERATE_THRESHOLD:
+            label = MARKER_MODERATE_LABEL
+        else:
+            continue
+
+        m_num = section.get("start_measure")
+        if m_num is None or m_num in marked:
+            continue
+
+        markers.append({"measure": m_num, "label": label})
+        marked.add(m_num)
+
+    return markers
 
 
 def events_from_music21(stream_obj) -> list[PartEvent]:
