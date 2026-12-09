@@ -20,6 +20,7 @@ music21 path in ``export.annotate``.
 
 import logging
 import os
+import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -32,6 +33,8 @@ from export.labeling import (
     label_for,
     merge_same_onset_labels,
     pitch_from_tpc,
+    select_chord_symbols,
+    select_difficulty_markers,
     select_labels,
     spell_midi,
 )
@@ -46,6 +49,14 @@ _DUR_MAP = {
     "eighth": 0.5, "16th": 0.25, "32nd": 0.125,
     "64th": 0.0625, "128th": 0.03125,
 }
+
+# MuseScore "tonal pitch class" (line of fifths, C=14) for each natural letter.
+# A sharp adds 7, a flat subtracts 7, matching MuseScore's <Harmony> roots.
+_CHORD_ROOT_TPC = {"C": 14, "D": 16, "E": 18, "F": 13, "G": 15, "A": 17, "B": 19}
+
+# A simplified chord symbol as produced by labeling._simplify_chord_name:
+# a root letter with optional #/b accidentals, then the chord suffix.
+_CHORD_SYMBOL_RE = re.compile(r"^([A-G])([#b]*)(.*)$")
 
 # MuseScore marks a grace chord with one of these child tags; it sounds with
 # zero metrical duration, so it must not advance the running beat counter.
@@ -194,6 +205,7 @@ def inject_mscz(
     octaves: bool = False,
     chord_info: dict | None = None,
     key_info: dict | None = None,
+    difficulty_info: dict | None = None,
 ) -> str:
     """Inject lyric annotations into a .mscz file.
 
@@ -205,6 +217,8 @@ def inject_mscz(
         chord_info: Chord analysis dict for chord name lookup.
         key_info: Key analysis dict; its signed sharps/flats count spells
             MuseScore MIDI ints the same way the music21 path spells notes.
+        difficulty_info: Difficulty analysis dict; when present, the guided
+            profile also writes difficulty markers, matching the music21 path.
 
     Returns:
         Path to the output .mscz file.
@@ -259,7 +273,17 @@ def inject_mscz(
             content_staves, profile, key_sharps, chord_info, octaves, division,
         )
 
-        log.info("Injected %d lyric labels into %s", total_injected, Path(mscz_path).name)
+        harmony_count = 0
+        if profile.chord_symbols and chord_info:
+            harmony_count = _inject_chord_symbols(content_staves, chord_info, division)
+        marker_count = 0
+        if profile.difficulty_markers and difficulty_info:
+            marker_count = _inject_difficulty_markers(content_staves, division)
+
+        log.info(
+            "Injected %d lyric labels, %d chord symbols, %d difficulty markers into %s",
+            total_injected, harmony_count, marker_count, Path(mscz_path).name,
+        )
 
         # Write modified XML
         tree.write(mscx_path, xml_declaration=True, encoding="UTF-8")
@@ -388,7 +412,7 @@ def _collect_events(
                         dur = _dur_quarters_frac(elem, ratio)
                         events.append(PartEvent(
                             [], measure_num, float(onset) + 1.0,
-                            float(dur), is_rest=True, voice=voice_index,
+                            float(dur), is_rest=True, target=elem, voice=voice_index,
                             onset=onset,
                         ))
                         onset += dur
@@ -449,6 +473,163 @@ def _inject_labels(
             len(children),
         )
         target.insert(note_idx, lyrics)
+        count += 1
+
+    return count
+
+
+# ---------------------------------------------------------------------------
+# Guided chord symbols / difficulty markers (same selection as music21 path)
+# ---------------------------------------------------------------------------
+
+def _measures_by_number(staff: ET.Element) -> dict[int, ET.Element]:
+    """Map 1-based document-order measure numbers to their ``<Measure>``.
+
+    Mirrors the counter in :func:`_collect_events`.
+    """
+    measures = [c for c in staff if c.tag == "Measure"]
+    return {i + 1: measure for i, measure in enumerate(measures)}
+
+
+def _voice_containers(measure: ET.Element) -> list[ET.Element]:
+    """The measure's ``<voice>`` children, or the measure itself if none."""
+    voices = [c for c in measure if c.tag == "voice"]
+    return voices if voices else [measure]
+
+
+def _child_parent_map(content_staves: list[ET.Element]) -> dict[int, ET.Element]:
+    """Map ``id(child)`` to the voice/measure element that holds it."""
+    parents: dict[int, ET.Element] = {}
+    for staff in content_staves:
+        for measure in staff.findall("Measure"):
+            for voice in _voice_containers(measure):
+                for child in list(voice):
+                    parents[id(child)] = voice
+    return parents
+
+
+def _insert_before(parent: ET.Element, target: ET.Element, new_child: ET.Element) -> bool:
+    """Insert ``new_child`` immediately before ``target`` in ``parent``."""
+    for i, child in enumerate(list(parent)):
+        if child is target:
+            parent.insert(i, new_child)
+            return True
+    return False
+
+
+def _harmony_from_symbol(symbol: str) -> ET.Element | None:
+    """Build a MuseScore ``<Harmony>`` for a simplified chord symbol.
+
+    MuseScore stores the root as a ``tpc`` plus an optional suffix ``<name>``
+    (``C`` -> root 14; ``Am`` -> root 17, name ``m``); a plain ``<text>`` is
+    ignored. Returns ``None`` when the symbol has no parseable root.
+    """
+    match = _CHORD_SYMBOL_RE.match(symbol)
+    if not match:
+        return None
+
+    letter, accidental, suffix = match.groups()
+    alter = accidental.count("#") - accidental.count("b")
+    root_tpc = _CHORD_ROOT_TPC[letter] + 7 * alter
+
+    harmony = ET.Element("Harmony")
+    info = ET.SubElement(harmony, "harmonyInfo")
+    if suffix:
+        name_el = ET.SubElement(info, "name")
+        name_el.text = suffix
+    root_el = ET.SubElement(info, "root")
+    root_el.text = str(root_tpc)
+    return harmony
+
+
+def _staff_text_from_label(label: str) -> ET.Element:
+    """Build a MuseScore ``<StaffText>`` matching the music21 marker styling."""
+    staff_text = ET.Element("StaffText")
+    text_el = ET.SubElement(staff_text, "text")
+    font_el = ET.SubElement(text_el, "font")
+    font_el.set("size", "9")
+    bold_el = ET.SubElement(text_el, "b")
+    bold_el.text = label
+    return staff_text
+
+
+def _insert_before_first_note(container: ET.Element, new_child: ET.Element) -> bool:
+    """Insert before the first ``<Chord>``/``<Rest>`` (after clefs/keys/times)."""
+    for i, child in enumerate(list(container)):
+        if child.tag in ("Chord", "Rest"):
+            container.insert(i, new_child)
+            return True
+    return False
+
+
+def _inject_chord_symbols(
+    content_staves: list[ET.Element],
+    chord_info: dict,
+    division: int = 480,
+) -> int:
+    """Write the shared chord-symbol selection as ``<Harmony>`` elements."""
+    selected = select_chord_symbols(chord_info)
+    if not selected or not content_staves:
+        return 0
+
+    top_staff = content_staves[0]
+    measures = _measures_by_number(top_staff)
+    events = _collect_events([top_staff], 0, division)[0]
+    parents = _child_parent_map([top_staff])
+
+    count = 0
+    for measure_num, beat, symbol in selected:
+        measure = measures.get(measure_num)
+        if measure is None:
+            continue
+        harmony = _harmony_from_symbol(symbol)
+        if harmony is None:
+            continue
+
+        # The event at or immediately after the requested beat owns the segment
+        # the symbol should precede. ``beat`` and ``PartEvent.beat`` are both
+        # 1-based. Fall back to the measure's first voice.
+        floor = beat - 1e-6
+        chosen = min(
+            (ev for ev in events if ev.measure == measure_num and ev.beat >= floor),
+            key=lambda ev: ev.beat,
+            default=None,
+        )
+        if chosen is not None and chosen.target is not None:
+            parent = parents.get(id(chosen.target))
+            if parent is not None and _insert_before(parent, chosen.target, harmony):
+                count += 1
+                continue
+        _voice_containers(measure)[0].append(harmony)
+        count += 1
+
+    return count
+
+
+def _inject_difficulty_markers(
+    content_staves: list[ET.Element],
+    division: int = 480,
+) -> int:
+    """Write the shared difficulty-marker selection as ``<StaffText>``."""
+    if not content_staves:
+        return 0
+
+    top_staff = content_staves[0]
+    parts = _collect_events([top_staff], 0, division)
+    selected = select_difficulty_markers(parts)
+    if not selected:
+        return 0
+
+    measures = _measures_by_number(top_staff)
+    count = 0
+    for measure_num, label in selected:
+        measure = measures.get(measure_num)
+        if measure is None:
+            continue
+        staff_text = _staff_text_from_label(label)
+        voice = _voice_containers(measure)[0]
+        if not _insert_before_first_note(voice, staff_text):
+            voice.append(staff_text)
         count += 1
 
     return count

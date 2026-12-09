@@ -343,6 +343,89 @@ def select_labels(parts: list[list[PartEvent]], profile, key_sharps: int = 0) ->
     return policy(parts)
 
 
+def select_chord_symbols(chord_info: dict | None) -> list[tuple]:
+    """Guided chord-symbol policy: one per measure, only on change, simplified.
+
+    Returns ``(measure_number, beat, symbol)`` triples in progression order.
+    Both export paths place these with their own writer; only the policy lives
+    here so a ``.mscz`` export and the music21 path choose the same symbols.
+    """
+    if not chord_info:
+        return []
+
+    progression = chord_info.get("chord_progression_full", [])
+    selected: list[tuple] = []
+    prev_symbol = None
+    last_measure = None
+
+    for entry in progression:
+        name = entry.get("name")
+        if not name:
+            continue
+
+        simple = _simplify_chord_name(name)
+        measure_num = entry.get("measure")
+
+        # Skip if same chord as previous or already placed one this measure
+        if simple == prev_symbol:
+            continue
+        if measure_num == last_measure:
+            continue
+
+        selected.append((measure_num, entry.get("beat", 1.0), simple))
+        prev_symbol = simple
+        last_measure = measure_num
+
+    return selected
+
+
+def select_difficulty_markers(parts: list[list[PartEvent]], window: int = 4) -> list[tuple]:
+    """Guided difficulty-marker policy: which measures get which text marker.
+
+    Scores the top part in windows of ``window`` measures and returns
+    ``(measure_number, label)`` pairs (one per marked window start). Both
+    export paths call this; only the writer differs.
+    """
+    if not parts or not parts[0]:
+        return []
+
+    top = parts[0]
+    by_measure: dict[int, list[PartEvent]] = {}
+    order: list[int] = []
+    for ev in top:
+        if ev.measure not in by_measure:
+            by_measure[ev.measure] = []
+            order.append(ev.measure)
+        by_measure[ev.measure].append(ev)
+
+    marked: list[tuple] = []
+    for i in range(0, len(order), window):
+        chunk = order[i:i + window]
+        local_score = 0.0
+
+        for m_num in chunk:
+            notes = [ev for ev in by_measure.get(m_num, []) if not ev.is_rest]
+            for ev in notes:
+                if len(ev.pitches) >= 2:
+                    span = ev.pitches[-1].midi - ev.pitches[0].midi
+                    if span > 12:
+                        local_score += 2
+                elif ev.pitches:
+                    accidental = ev.pitches[0].accidental
+                    if accidental is not None and accidental.alter != 0:
+                        local_score += 0.5
+            if len(notes) > 12:
+                local_score += 2
+
+        avg = local_score / max(len(chunk), 1)
+        if avg >= 4:
+            marked.append((chunk[0], "!! Hard"))
+        elif avg >= 2:
+            marked.append((chunk[0], "> Moderate"))
+
+    return marked
+
+
 def merge_same_onset_labels(parts, selected, label_for_event):
     """Compute labels for ``selected`` events, merging same-onset notes per staff.
 

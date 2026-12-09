@@ -3,13 +3,17 @@
 Fixtures are tiny .mscz archives built from hand-written MuseScore XML, so
 these run without MuseScore installed. They pin the beat counter that drives
 (measure, beat)-keyed chord-name lookups: a tuplet and a grace note must not
-drift the running beat.
+drift the running beat. The guided chord-symbol and difficulty-marker writers
+are pinned against the music21 path (same selection, same measures).
 """
 
 import xml.etree.ElementTree as ET
 import zipfile
 
-from export import mscz_inject
+from music21 import chord, expressions, harmony, meter, note, stream
+
+from export import annotate, labeling, mscz_inject
+from export.profiles import get_profile
 
 _MSCX_TEMPLATE = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -24,6 +28,21 @@ _MSCX_TEMPLATE = (
     '  </Score>\n'
     '</museScore>\n'
 )
+
+# Same header, but the placeholder is a sequence of complete <Measure> blocks.
+_MSCX_MEASURES_TEMPLATE = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<museScore version="4.20">\n'
+    '  <Score>\n'
+    '    <Division>480</Division>\n'
+    '    <Staff id="1">\n'
+    '%s'
+    '    </Staff>\n'
+    '  </Score>\n'
+    '</museScore>\n'
+)
+
+_DUR_QUARTERS = {"whole": 4.0, "half": 2.0, "quarter": 1.0, "eighth": 0.5, "16th": 0.25}
 
 
 def _note(pitch: int) -> str:
@@ -195,3 +214,178 @@ def test_tuplet_ratio_from_element():
     assert mscz_inject._tuplet_ratio(triplet) == 2.0 / 3.0
     assert mscz_inject._tuplet_ratio(no_ratio) == 1.0
     assert mscz_inject._tuplet_ratio(broken) == 1.0
+
+
+# ---------------------------------------------------------------------------
+# Guided chord symbols / difficulty markers (#24)
+# ---------------------------------------------------------------------------
+
+def _build_mscx_from_measures(spec) -> str:
+    """Build multi-measure .mscx XML from ``[[(duration_type, midis), ...]]``."""
+    measures = []
+    for items in spec:
+        voice = "".join(
+            "<Chord><durationType>%s</durationType>%s</Chord>" % (
+                duration_type,
+                "".join("<Note><pitch>%d</pitch></Note>" % m for m in midis),
+            )
+            for duration_type, midis in items
+        )
+        measures.append("<Measure><voice>%s</voice></Measure>" % voice)
+    return _MSCX_MEASURES_TEMPLATE % "".join(measures)
+
+
+def _build_score_from_measures(spec):
+    """Build the music21 twin of ``spec`` (see _build_mscx_from_measures)."""
+    part = stream.Part()
+    part.append(meter.TimeSignature("4/4"))
+    for number, items in enumerate(spec, start=1):
+        measure = stream.Measure(number=number)
+        for duration_type, midis in items:
+            names = [labeling.spell_midi(m).nameWithOctave for m in midis]
+            ql = _DUR_QUARTERS[duration_type]
+            if len(names) == 1:
+                measure.append(note.Note(names[0], quarterLength=ql))
+            else:
+                measure.append(chord.Chord(names, quarterLength=ql))
+        part.append(measure)
+    score = stream.Score()
+    score.insert(0, part)
+    return score
+
+
+def _harmony_text(harmony_el) -> str:
+    """Reconstruct MuseScore's displayed chord-symbol text from harmonyInfo."""
+    info = harmony_el.find("harmonyInfo")
+    root = int(info.find("root").text)
+    name_el = info.find("name")
+    suffix = name_el.text if name_el is not None and name_el.text else ""
+    return labeling.pitch_from_tpc(root, 60).name.replace("-", "b") + suffix
+
+
+def _mscz_chord_symbols(path) -> list[tuple[int, str]]:
+    with zipfile.ZipFile(str(path)) as z:
+        name = next(n for n in z.namelist() if n.endswith(".mscx"))
+        root = ET.fromstring(z.read(name))
+    staff = [c for c in root.find(".//Score") if c.tag == "Staff"][0]
+    out = []
+    for measure_num, measure in enumerate(
+        (c for c in staff if c.tag == "Measure"), start=1
+    ):
+        for harm in measure.iter("Harmony"):
+            out.append((measure_num, _harmony_text(harm)))
+    return out
+
+
+def _music21_chord_symbols(score) -> list[tuple[int, str]]:
+    return [
+        (h.measureNumber, h.figure)
+        for h in score.recurse().getElementsByClass(harmony.ChordSymbol)
+    ]
+
+
+def _mscz_markers(path) -> list[tuple[int, str]]:
+    with zipfile.ZipFile(str(path)) as z:
+        name = next(n for n in z.namelist() if n.endswith(".mscx"))
+        root = ET.fromstring(z.read(name))
+    staff = [c for c in root.find(".//Score") if c.tag == "Staff"][0]
+    out = []
+    for measure_num, measure in enumerate(
+        (c for c in staff if c.tag == "Measure"), start=1
+    ):
+        for staff_text in measure.iter("StaffText"):
+            bold = staff_text.find("text/b")
+            out.append((measure_num, bold.text if bold is not None else None))
+    return out
+
+
+def _music21_markers(score) -> list[tuple[int, str]]:
+    return [
+        (te.measureNumber, te.content)
+        for te in score.recurse().getElementsByClass(expressions.TextExpression)
+    ]
+
+
+def _four_quarter_measures() -> list:
+    """Four 4/4 measures of plain quarter chords."""
+    return [[("quarter", [60, 64, 67])] * 4 for _ in range(4)]
+
+
+def test_guided_chord_symbols_match_music21_path(tmp_path):
+    """A guided .mscz export writes the same symbols at the same measures."""
+    chord_info = {"chord_progression_full": [
+        {"measure": 1, "beat": 1.0, "name": "C"},
+        {"measure": 1, "beat": 3.0, "name": "G"},   # second chord, same measure
+        {"measure": 2, "beat": 1.0, "name": "C"},   # unchanged since measure 1
+        {"measure": 2, "beat": 2.0, "name": "Am"},
+        {"measure": 3, "beat": 1.0, "name": "F"},
+        {"measure": 4, "beat": 1.0, "name": "G7"},
+    ]}
+
+    src = tmp_path / "chords.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("chords.mscx", _build_mscx_from_measures(_four_quarter_measures()))
+    out = tmp_path / "chords_out.mscz"
+    mscz_inject.inject_mscz(str(src), str(out), profile_name="guided", chord_info=chord_info)
+
+    annotated = annotate.annotate_score(
+        _build_score_from_measures(_four_quarter_measures()),
+        get_profile("guided"), chord_info=chord_info,
+    )
+
+    mscz_symbols = _mscz_chord_symbols(out)
+    assert mscz_symbols == _music21_chord_symbols(annotated)
+    assert mscz_symbols == [(1, "C"), (2, "Am"), (3, "F"), (4, "G7")]
+
+
+def test_guided_chord_symbol_lands_on_requested_beat(tmp_path):
+    """A mid-measure symbol precedes the chord at that beat (XML order matters)."""
+    spec = [[("quarter", [60]), ("quarter", [64]), ("quarter", [67]), ("quarter", [69])]]
+    src = tmp_path / "beat.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("beat.mscx", _build_mscx_from_measures(spec))
+    out = tmp_path / "beat_out.mscz"
+    mscz_inject.inject_mscz(
+        str(src), str(out), profile_name="guided",
+        chord_info={"chord_progression_full": [
+            {"measure": 1, "beat": 3.0, "name": "G7"},
+        ]},
+    )
+
+    with zipfile.ZipFile(str(out)) as z:
+        name = next(n for n in z.namelist() if n.endswith(".mscx"))
+        root = ET.fromstring(z.read(name))
+    voice = [c for c in root.find(".//Score") if c.tag == "Staff"][0].find("Measure").find("voice")
+
+    harmony_index = next(i for i, c in enumerate(voice) if c.tag == "Harmony")
+    chords_before = sum(1 for c in voice[:harmony_index] if c.tag == "Chord")
+    assert chords_before == 2  # beat 3 = after the first two quarter notes
+
+
+def _dense_wide_measures() -> list:
+    """Two measures of 14 sixteenths; the first note is a two-octave chord."""
+    measure = [("16th", [60, 84])] + [("16th", [60 + i % 12]) for i in range(13)]
+    return [measure, measure]
+
+
+def test_guided_difficulty_markers_match_music21_path(tmp_path):
+    """A guided .mscz export writes difficulty markers at the music21 measures."""
+    difficulty_info = {"overall_difficulty": 7}
+
+    src = tmp_path / "markers.mscz"
+    with zipfile.ZipFile(str(src), "w") as z:
+        z.writestr("markers.mscx", _build_mscx_from_measures(_dense_wide_measures()))
+    out = tmp_path / "markers_out.mscz"
+    mscz_inject.inject_mscz(
+        str(src), str(out),
+        profile_name="guided", difficulty_info=difficulty_info,
+    )
+
+    annotated = annotate.annotate_score(
+        _build_score_from_measures(_dense_wide_measures()),
+        get_profile("guided"), difficulty_info=difficulty_info,
+    )
+
+    mscz_markers = _mscz_markers(out)
+    assert mscz_markers == _music21_markers(annotated)
+    assert mscz_markers == [(1, "!! Hard")]

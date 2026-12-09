@@ -13,10 +13,11 @@ from music21 import expressions, harmony, tempo
 from music21.exceptions21 import StreamException
 
 from export.labeling import (
-    _simplify_chord_name,
     events_from_music21,
     label_for,
     merge_same_onset_labels,
+    select_chord_symbols,
+    select_difficulty_markers,
     select_labels,
 )
 from export.profiles import AnnotationProfile
@@ -223,45 +224,25 @@ def _inject_guided_labels(
 
 def _inject_guided_chord_symbols(score: Score, chord_info: dict) -> None:
     """Add simplified chord symbols above staff, max 1 per measure, only on changes."""
-    progression = chord_info.get("chord_progression_full", [])
-    if not progression:
+    selected = select_chord_symbols(chord_info)
+    if not selected:
         return
 
     top_part = score.parts[0] if score.parts else None
     if top_part is None:
         return
 
-    prev_symbol = None
-    last_measure = None
     count = 0
-
-    for entry in progression:
-        name = entry.get("name")
-        if not name:
-            continue
-
-        simple = _simplify_chord_name(name)
-        measure_num = entry.get("measure")
-
-        # Skip if same chord as previous or already placed one this measure
-        if simple == prev_symbol:
-            continue
-        if measure_num == last_measure:
-            continue
-
+    for measure_num, beat, simple in selected:
         try:
             measure = top_part.measure(measure_num)
             if measure is None:
                 continue
-            beat = entry.get("beat", 1.0)
             offset = beat - 1.0
-
             try:
                 cs = harmony.ChordSymbol(simple)
                 measure.insert(offset, cs)
                 count += 1
-                prev_symbol = simple
-                last_measure = measure_num
             except Exception:
                 log.debug("Could not create ChordSymbol for '%s'", simple)
         except Exception:
@@ -276,61 +257,23 @@ def _inject_guided_chord_symbols(score: Score, chord_info: dict) -> None:
 
 def _inject_difficulty_markers(score: Score, difficulty_info: dict) -> None:
     """Add text markers at hard sections instead of per-note coloring."""
-
-    # We don't have per-section difficulty yet, so use a simpler approach:
-    # scan for locally difficult passages and mark them
     top_part = score.parts[0] if score.parts else None
     if not top_part:
         return
 
-    measures = list(top_part.getElementsByClass("Measure"))
+    parts = [events_from_music21(p) for p in (score.parts or [score])]
+    selected = select_difficulty_markers(parts)
+
     count = 0
-
-    # Sliding window: score each group of 4 measures
-    window = 4
-    marked_measures = set()
-
-    for i in range(0, len(measures), window):
-        chunk = measures[i:i + window]
-        local_score = 0
-
-        for m in chunk:
-            for n in m.recurse().notes:
-                if n.isChord and len(n.pitches) >= 2:
-                    pitches = sorted(n.pitches, key=lambda p: p.midi)
-                    span = pitches[-1].midi - pitches[0].midi
-                    if span > 12:
-                        local_score += 2
-
-                if n.isNote and n.pitch.accidental and n.pitch.accidental.alter != 0:
-                    local_score += 0.5
-
-            # Note density
-            notes_in_measure = len(list(m.recurse().notes))
-            if notes_in_measure > 12:
-                local_score += 2
-
-        # Normalize by window size
-        avg = local_score / max(len(chunk), 1)
-
-        if avg >= 4:
-            label = "!! Hard"
-            marker_measure = chunk[0]
-        elif avg >= 2:
-            label = "> Moderate"
-            marker_measure = chunk[0]
-        else:
-            continue
-
-        m_num = marker_measure.number
-        if m_num in marked_measures:
+    for m_num, label in selected:
+        measure = top_part.measure(m_num)
+        if measure is None:
             continue
 
         te = expressions.TextExpression(label)
         te.style.fontSize = 9
         te.style.fontWeight = "bold"
-        marker_measure.insert(0, te)
-        marked_measures.add(m_num)
+        measure.insert(0, te)
         count += 1
 
     log.debug("Guided mode: placed %d difficulty markers", count)
