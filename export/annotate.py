@@ -12,6 +12,12 @@ from music21.stream import Score
 from music21 import expressions, harmony, tempo
 from music21.exceptions21 import StreamException
 
+from analyzer.difficulty import (
+    MARKER_HARD_LABEL,
+    MARKER_HARD_THRESHOLD,
+    MARKER_MODERATE_LABEL,
+    MARKER_MODERATE_THRESHOLD,
+)
 from export.labeling import (
     _simplify_chord_name,
     events_from_music21,
@@ -294,55 +300,41 @@ def _inject_guided_chord_symbols(score: Score, chord_info: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def _inject_difficulty_markers(score: Score, difficulty_info: dict) -> None:
-    """Add text markers at hard sections instead of per-note coloring."""
+    """Add text markers at the windows flagged by the analyzer.
 
-    # We don't have per-section difficulty yet, so use a simpler approach:
-    # scan for locally difficult passages and mark them
-    top_part = score.parts[0] if score.parts else None
-    if not top_part:
+    All scoring happens in ``analyzer/difficulty.py`` over every part; this
+    only turns its per-window scores into labels on the score.
+    """
+    sections = difficulty_info.get("section_scores") or []
+    if not sections or not score.parts:
         return
 
-    measures = list(top_part.getElementsByClass("Measure"))
     count = 0
-
-    # Sliding window: score each group of 4 measures
-    window = 4
     marked_measures = set()
 
-    for i in range(0, len(measures), window):
-        chunk = measures[i:i + window]
-        local_score = 0
+    for section in sections:
+        avg = section.get("score", 0)
 
-        for m in chunk:
-            for n in m.recurse().notes:
-                if n.isChord and len(n.pitches) >= 2:
-                    pitches = sorted(n.pitches, key=lambda p: p.midi)
-                    span = pitches[-1].midi - pitches[0].midi
-                    if span > 12:
-                        local_score += 2
-
-                if n.isNote and n.pitch.accidental and n.pitch.accidental.alter != 0:
-                    local_score += 0.5
-
-            # Note density
-            notes_in_measure = len(list(m.recurse().notes))
-            if notes_in_measure > 12:
-                local_score += 2
-
-        # Normalize by window size
-        avg = local_score / max(len(chunk), 1)
-
-        if avg >= 4:
-            label = "!! Hard"
-            marker_measure = chunk[0]
-        elif avg >= 2:
-            label = "> Moderate"
-            marker_measure = chunk[0]
+        if avg >= MARKER_HARD_THRESHOLD:
+            label = MARKER_HARD_LABEL
+        elif avg >= MARKER_MODERATE_THRESHOLD:
+            label = MARKER_MODERATE_LABEL
         else:
             continue
 
-        m_num = marker_measure.number
+        m_num = section.get("start_measure")
         if m_num in marked_measures:
+            continue
+
+        marker_measure = None
+        for part in score.parts:
+            try:
+                marker_measure = part.measure(m_num)
+            except Exception:
+                marker_measure = None
+            if marker_measure is not None:
+                break
+        if marker_measure is None:
             continue
 
         te = expressions.TextExpression(label)
